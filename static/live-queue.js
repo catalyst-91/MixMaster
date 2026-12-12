@@ -128,12 +128,19 @@
       source = URL.createObjectURL(audio);
       player.src = source;
       player.hidden = false;
-      message.textContent = 'Preview ready below. Playing it pauses live monitoring in this browser.';
+      $('queue-headphone-preview').hidden = false;
+      message.textContent = 'Preview ready. Choose headphones to keep listening to the live mix.';
     } catch (error) {
       message.textContent = error.message;
     }
   }
 
+  $('queue-headphone-preview').addEventListener('click', () => {
+    if (source && window.mixmasterHeadphones) {
+      player.pause();
+      window.mixmasterHeadphones.audition(source, 0, 'transition preview', message);
+    }
+  });
   player.addEventListener('play', () => {
     $('radio').pause();
     a.forEach(deck => deck.pause());

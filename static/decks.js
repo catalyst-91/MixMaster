@@ -1,9 +1,58 @@
 (() => {
   const decks = [document.getElementById('a0'), document.getElementById('a1')];
-  let context, outputs;
+  let context, outputs, bus, target, bridge;
+  let masterSink = '';
+  const monitor = $('master-monitor');
+
+  async function connectBus(id) {
+    // Route the media element before feeding any mixer audio to it.
+    const previous = target;
+    const next = id ? (bridge ??= context.createMediaStreamDestination()) : context.destination;
+    if (id) {
+      await monitor.setSinkId(id);
+      monitor.srcObject = bridge.stream;
+    }
+    if (target !== next) {
+      if (target) bus.disconnect(target);
+      bus.connect(next);
+      target = next;
+    }
+    try {
+      if (id) await monitor.play();
+      else monitor.pause();
+    } catch (error) {
+      monitor.pause();
+      if (previous !== target) {
+        bus.disconnect(target);
+        if (previous) bus.connect(previous);
+        target = previous;
+      }
+      throw error;
+    }
+  }
+
+  let routing = Promise.resolve();
+  function setMixerOutput(id) {
+    const job = routing.catch(() => {}).then(async () => {
+      if (context) {
+        if (context.state !== 'running') await context.resume();
+        await connectBus(id);
+      } else if (typeof decks[0].setSinkId === 'function') {
+        await Promise.all(decks.map(deck => deck.setSinkId(id)));
+      } else if (id) {
+        throw new Error('This browser does not support a separate master output.');
+      }
+      masterSink = id;
+    });
+    routing = job;
+    return job;
+  }
+  window.mixmasterMixer = {setOutput: setMixerOutput};
+
   function audioGraph() {
     if (!context) {
       context = new AudioContext();
+      bus = context.createGain();
       outputs = decks.map(deck => {
         const source = context.createMediaElementSource(deck);
         const filters = [['lowshelf', 180], ['peaking', 1000], ['highshelf', 3500]].map(([type, hz]) => {
@@ -13,11 +62,12 @@
           return filter;
         });
         const gain = context.createGain();
-        source.connect(filters[0]).connect(filters[1]).connect(filters[2]).connect(gain).connect(context.destination);
+        source.connect(filters[0]).connect(filters[1]).connect(filters[2]).connect(gain).connect(bus);
         return {filters, gain};
       });
     }
     context.resume().catch(console.error);
+    if (!target) setMixerOutput(masterSink).catch(error => msg(error.message));
   }
   function control(tag, parent, label, action) {
     const element = document.createElement(tag);
