@@ -31,7 +31,14 @@ jobs:
       - if: runner.os == 'macOS'
         run: bash packaging/macos-bundled.sh
       - if: runner.os == 'Linux'
-        run: tar -czf dist/MixMaster-Linux-standalone.tar.gz -C dist/bundled MixMaster
+        run: |
+          stage=$(mktemp -d)
+          install -d "$stage/DEBIAN" "$stage/opt" "$stage/usr/share/applications"
+          cp -a dist/bundled/MixMaster "$stage/opt/MixMaster"
+          printf '%s\n' 'Package: mixmaster' 'Version: 1.0.0' 'Architecture: amd64' 'Maintainer: MixMaster' 'Description: MixMaster standalone DJ workstation' > "$stage/DEBIAN/control"
+          printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=MixMaster' 'Exec=/opt/MixMaster/MixMaster' 'Terminal=false' 'Categories=AudioVideo;Audio;' > "$stage/usr/share/applications/mixmaster.desktop"
+          dpkg-deb --root-owner-group --build "$stage" dist/MixMaster-Linux-amd64.deb
+          tar -czf dist/MixMaster-Linux-standalone.tar.gz -C dist/bundled MixMaster
       - uses: actions/upload-artifact@v4
         with:
           name: standalone-${{ matrix.os }}
@@ -40,3 +47,4 @@ jobs:
             dist/MixMaster-*.pkg
             dist/MixMaster-Windows-Setup.exe
             dist/MixMaster-Linux-standalone.tar.gz
+            dist/MixMaster-Linux-amd64.deb
