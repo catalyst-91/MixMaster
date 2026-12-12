@@ -317,6 +317,22 @@ class StationSettings(TrackRules):
 def station_start(v: StationSettings):
  return channel_create('main', v)
 
+@app.post('/station/automix')
+def station_automix(v: StationSettings):
+ # Use the complete analysed library while preserving the live play order.
+ settings = StationSettings(profile=v.profile, creative=v.creative, low=1e-9, high=1e308)
+ with db() as c:
+  ready = c.execute("SELECT id FROM tracks WHERE status='ready' AND bpm > 0").fetchall()
+ if not any(track_path(row['id']).is_file() for row in ready):
+  raise HTTPException(422, 'Import a track and wait for analysis before starting AutoMix.')
+ result = channel_create('main', settings)
+ with station.live_queue.guard:
+  revision, _, autofill, _ = station.live_queue.snapshot()
+  if not autofill:
+   station.live_queue.update(revision, 'autofill', enabled=True)
+ return result
+
+
 @app.post('/station/stop')
 def station_stop():return channel_stop('main')
 @app.post('/station/skip')

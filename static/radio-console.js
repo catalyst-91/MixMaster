@@ -4,7 +4,6 @@
   const monitor = $('console-monitor');
   const skip = $('console-skip');
   const labels = {playing:'On air', queued:'Cued', mixing:'In the mix', waiting:'Waiting'};
-  const palette = ['#55dada','#d1fa9a','#94b0ff'];
   const moving = track => track?.state === 'playing' || track?.state === 'mixing';
   let mode = 'radio', state, received = 0, frame = null;
   const widgets = [0,1].map(index => {
@@ -44,7 +43,10 @@
     const live = next === 'radio';
     $('console-radio').setAttribute('aria-pressed', String(live));
     $('console-manual').setAttribute('aria-pressed', String(!live));
-    $('console-waves').hidden = !live;
+    document.body.dataset.source = next;
+    const showConsole = !$('dj-console').hidden;
+    $('console-waves').hidden = !live || !showConsole;
+    $('manual-waves').hidden = live || !showConsole;
     $('radio-mixer').hidden = !live;
     consoleBox.toggleAttribute('data-radio',live);
     widgets.forEach(({shell}) => {
@@ -83,45 +85,13 @@
       const response = await fetch('/tracks/'+encodeURIComponent(track.id)+'/waveform-window?start='+start+'&seconds=24',{signal:request.signal});
       if (!response.ok) throw Error();
       const data = await response.json();
-      if (!request.signal.aborted) widget.wave = {...data,id:track.id};
+      if (!request.signal.aborted) {
+        widget.wave = {...data,id:track.id};
+        schedule();
+      }
     } catch {
       // The live station can continue while a waveform is unavailable.
     }
-  }
-
-  function paint(widget, track, elapsed) {
-    const {canvas,wave} = widget;
-    const ctx = canvas.getContext('2d');
-    const w=canvas.width,h=canvas.height, span=12, left=elapsed-span/2;
-    ctx.fillStyle='#0a141c';
-    ctx.fillRect(0,0,w,h);
-    if (!track) return;
-    const x = value => (value-left)*w/span;
-    if (widget.grid?.id === track.id) {
-      const {beats,downbeat} = widget.grid;
-      for (let index=0; index<beats.length; index++) {
-        const beat=beats[index];
-        if (beat<left) continue;
-        if (beat>left+span) break;
-        ctx.fillStyle = index%4===downbeat ? '#48616c' : '#263843';
-        ctx.fillRect(x(beat),0,1,h);
-      }
-    }
-    if (wave?.id === track.id) {
-      const extent = Math.min(wave.seconds, Number.isFinite(track.duration) ? Math.max(0,track.duration-wave.start) : wave.seconds);
-      wave.bands.forEach((band,k) => {
-        ctx.fillStyle=palette[k];
-        const step=extent/band.length;
-        for(let i=0;i<band.length;i++){
-          const at=wave.start+i*step;
-          if(at<left-step||at>left+span)continue;
-          const height=Math.max(1,Math.min(28,band[i]*110));
-          ctx.fillRect(x(at),(k+.5)*h/3-height/2,Math.max(1,step*w/span),height);
-        }
-      });
-    }
-    ctx.fillStyle='#ecf9ff';
-    ctx.fillRect(w/2-1,0,2,h);
   }
 
   function render(now) {
@@ -139,7 +109,14 @@
       widget.clock.textContent=track ? fmt(position)+' elapsed · '+fmt(track.duration-position)+' left' : '';
       widget.cue.disabled=!track;
       if (track) waveform(widget,track,position);
-      paint(widget,track,position);
+      const wave = widget.wave?.id === track?.id ? widget.wave : undefined;
+      const grid = widget.grid?.id === track?.id ? widget.grid : undefined;
+      window.mixmasterWaveforms.paint(widget.canvas, {
+        index, start:position - 6, span:12, position:track ? position : null,
+        beats:grid?.beats, downbeat:grid?.downbeat,
+        wave:wave ? {...wave, seconds:Math.min(wave.seconds,
+          Number.isFinite(track.duration) ? Math.max(0, track.duration - wave.start) : wave.seconds)} : undefined
+      });
     });
     if (state?.decks?.some(moving)) schedule();
   }

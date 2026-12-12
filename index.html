@@ -10,7 +10,7 @@
     <button data-page="requests">Requests</button><button data-page="settings">Settings</button>
   </nav>
 </header>
-<div class=console-bar>
+<div class=console-bar data-view="studio library">
 <div class=console-mode role=group aria-label="Deck source">
 <button type=button id=console-radio aria-pressed=true>Main Radio</button>
 <button type=button id=console-manual aria-pressed=false>Manual Decks</button>
@@ -18,32 +18,60 @@
 <button id=mobile-performance type=button aria-pressed=false>Performance view</button>
 <p id=performance-status role=status></p>
 </div>
-<section id=console-waves aria-label="Main Radio scrolling waveforms" hidden>
+<section id=console-waves aria-label="Main Radio scrolling waveforms" data-view="studio library" data-source=radio hidden>
 <div class=wave-strip><span>Deck A</span><canvas id=radio-wave-0 width=1440 height=100 aria-label="Deck A waveform"></canvas></div>
 <div class=wave-strip><span>Deck B</span><canvas id=radio-wave-1 width=1440 height=100 aria-label="Deck B waveform"></canvas></div>
 </section>
-<div class=decks id=dj-console><section class=deck><h2>Deck A</h2><div id=live-deck-0 class=live-deck hidden></div><p id=n0>Empty</p><audio id=a0 controls></audio></section><section id=mixer><h2>Mixer</h2>
+<section id=manual-waves aria-label="Manual deck waveforms" data-view="studio library" data-source=manual hidden>
+<div class=wave-strip id=manual-wave-0><span>Deck A</span></div>
+<div class=wave-strip id=manual-wave-1><span>Deck B</span></div>
+</section>
+<div class=decks id=dj-console data-view="studio library"><section class=deck><h2>Deck A</h2><div id=live-deck-0 class=live-deck hidden></div><p id=n0>Empty</p><audio id=a0 controls></audio></section><section id=mixer><h2>Mixer</h2>
+<div class=automix-deck><button id=automix-start type=button aria-describedby=automix-status><span aria-hidden=true>▶</span> AutoMix</button>
+<p id=automix-status role=status></p></div>
 <div id=radio-mixer hidden>
 <label>Radio master</label>
 <div class=radio-meter><span>L</span><progress aria-label="Radio left peak" id=console-left max=1 value=0></progress></div>
 <div class=radio-meter><span>R</span><progress aria-label="Radio right peak" id=console-right max=1 value=0></progress></div>
-<p id=console-transition></p>
+<div class=mixer-controls>
+<label>Station master trim <input id=station-master-gain type=range min=-24 max=12 step=.5 value=0><output id=station-master-value>0 dB</output></label>
+<label><input id=station-limiter type=checkbox checked> Station limiter</label>
+</div><div id=station-meter></div><p id=station-limiter-status></p><p id=console-transition></p>
 <button type=button id=console-monitor>Listen live</button>
 <button type=button id=console-skip>Mix next</button>
 <p id=console-status role=status></p></div>
-<div class=mixer-controls><label>Master trim <input id=manual-master-gain type=range min=-24 max=12 step=.5 value=0><output id=manual-master-value>0 dB</output></label>
+<div id=manual-strip>
+<div class=channel-bank>
+<div class="channel-strip channel-a" id=channel-strip-0><h3>Channel A</h3></div>
+<div class=mixer-master><h3>Master</h3><div class=mixer-controls><label>Master trim <input id=manual-master-gain type=range min=-24 max=12 step=.5 value=0><output id=manual-master-value>0 dB</output></label>
 <label><input id=manual-limiter type=checkbox checked> Master limiter</label><button id=mixer-output-settings type=button>Output devices</button></div>
-<div id=manual-master-meter></div><p id=manual-limiter-status></p><span>Crossfader</span></section><section class=deck><h2>Deck B</h2><div id=live-deck-1 class=live-deck hidden></div><p id=n1>Empty</p><audio id=a1 controls></audio></section></div><section id=sample-pads><h2>Sample pads</h2></section><section><h2>AUTO DJ</h2><button onclick="mix(false)">Smart Mix Next</button><button onclick="mix(true)">Quick Mix</button><button id=preview-next>Preview next mix</button><p id=preview-status role=status></p><audio id=preview-audio controls hidden></audio><label><input type=checkbox id=auto checked>Auto advance</label><label><input type=checkbox id=creative checked>Wordplay selection</label><p id=status>Load a track.</p><progress id=prog max=1 value=0></progress></section><section id=playlist-panel data-view="studio library"><h2>Smart playlists</h2><select id=lists onchange=choose()></select><input id=pn value=Dance><input id=low type=number value=120><input id=high type=number value=139><label>Genre <input id=rule-genre></label><label>Key <input id=rule-key placeholder="C:maj"></label><label>Minimum energy <input id=rule-energy type=number min=0 max=1 step=.01></label><label>Lyric phrase <input id=rule-lyric></label><button onclick=save()>Save playlist</button></section><section hidden data-view=library class=library-panel>
+<div id=manual-master-meter></div><p id=manual-limiter-status></p></div>
+<div class="channel-strip channel-b" id=channel-strip-1><h3>Channel B</h3></div>
+</div>
+<div id=mixer-cross class=crossfader-bank><span>A</span><label>Crossfader</label><span>B</span></div>
+</div></section><section class=deck><h2>Deck B</h2><div id=live-deck-1 class=live-deck hidden></div><p id=n1>Empty</p><audio id=a1 controls></audio></section></div><div id=workstation-dock data-view="studio library">
+<aside class=browser-sidebar aria-label="Library sources and playback controls">
+<section class=source-panel><h2>Collections</h2>
+<button type=button data-library-filter="" aria-pressed=true>All tracks</button>
+<button type=button data-library-filter=ready aria-pressed=false>Ready to play</button>
+<button type=button data-library-filter=pending aria-pressed=false>In analysis</button>
+<button type=button data-library-filter=review aria-pressed=false>Needs review</button>
+<button type=button data-library-filter=error aria-pressed=false>Errors</button>
+</section><section id=auto-controls data-source=manual><h2>Auto DJ</h2><button onclick="mix(false)">Smart Mix Next</button><button onclick="mix(true)">Quick Mix</button><button id=preview-next>Preview next mix</button><p id=preview-status role=status></p><audio id=preview-audio controls hidden></audio><label><input type=checkbox id=auto checked>Auto advance</label><label><input type=checkbox id=creative checked>Wordplay selection</label><p id=status>Load a track.</p><progress id=prog max=1 value=0></progress></section><details id=playlist-panel class=dock-details><summary>Smart playlists</summary><select id=lists onchange=choose()></select><input id=pn value=Dance><input id=low type=number value=120><input id=high type=number value=139><label>Genre <input id=rule-genre></label><label>Key <input id=rule-key placeholder="C:maj"></label><label>Minimum energy <input id=rule-energy type=number min=0 max=1 step=.01></label><label>Lyric phrase <input id=rule-lyric></label><button onclick=save()>Save playlist</button></details></aside><section class=library-panel>
 <div class=library-heading><h2>Track library</h2><span id=library-count></span></div>
 <div class=library-toolbar>
-<label for=track-search>Search</label><input id=track-search type=search placeholder="Track name, key or genre">
+<label for=track-search>Search</label><input id=track-search type=search placeholder="Search title, artist, remix, key or genre">
 <label for=track-state>Status</label><select id=track-state><option value="">All tracks</option><option value="ready">Ready</option><option value="pending">In analysis</option><option value="review">Needs review</option><option value="error">Error</option></select>
-<label class=library-import for=files>Audio files</label><input id=files type=file multiple accept="audio/*"><button onclick=upload()>Import</button>
+<label class=library-import for=files>Audio files</label><input id=files aria-label="Audio files" type=file multiple accept="audio/*"><button onclick=upload()>Import</button>
 </div>
 <div class=library-scroll><table class=track-table>
 <thead><tr><th scope=col><button data-sort=name>Track</button></th><th scope=col><button data-sort=artist>Artist</button></th><th scope=col><button data-sort=remix>Remix</button></th><th scope=col><button data-sort=bpm>BPM</button></th><th scope=col><button data-sort=musical_key>Key</button></th><th scope=col><button data-sort=genre>Genre</button></th><th scope=col><button data-sort=status>Status</button></th><th scope=col>Decks</th><th scope=col>Actions</th></tr></thead>
 <tbody id=library></tbody>
-</table></div></section><script>
+</table></div><p id=library-status role=status></p></section>
+<aside class=performance-sidebar aria-label="Sampler and live queue">
+<section id=sample-pads><div class=dock-heading><h2>Sampler</h2><button id=sample-stop type=button disabled>Stop all</button></div>
+<div id=sample-bank></div><p class=sampler-output>Local monitor</p></section>
+</aside></div><script>
 const ruleFields = {genre:'rule-genre',musical_key:'rule-key',min_energy:'rule-energy',lyric:'rule-lyric'};
 function selectionRules() {
   const rules = {low:Number($('low').value),high:Number($('high').value)};
@@ -60,7 +88,7 @@ function downbeatGrid(track, count) {
   const phase = track.downbeat_index ?? 0;
   return JSON.parse(track.beats || '[]').filter((_, i) => i >= phase && (i - phase) % count === 0);
 }
-const $=s=>document.getElementById(s),a=[$('a0'),$('a1')];let rows=[],loaded=[null,null],active=0,busy=false,lists=[];function msg(s){$('status').textContent=s}function load(i,t){window.mixmasterConsole?.manual();$('radio').pause();loaded[i]=t;a[i].src='/audio/'+t.id;$('n'+i).textContent=t.name+' / '+(t.bpm?.toFixed(1)||'--')+' BPM';a[i].playbackRate=1;a[i].preservesPitch=true}async function play(t){if(busy)return;window.mixmasterMixer?.start();a.forEach(x=>x.pause());load(active,t);a[active].volume=1;try{await a[active].play()}catch(e){msg('Playback failed')}}async function mix(quick){if(busy||!loaded[active])return;busy=true;let old=a[active],i=1-active,n=a[i];try{let r=await fetch(`/next/${loaded[active].id}?${selectionQuery()}`);if(!r.ok)throw Error('No eligible next track');let d=await r.json(),t=d.track;load(i,t);let ratio=loaded[active].bpm/t.bpm*old.playbackRate;n.playbackRate=ratio>=.92&&ratio<=1.08?ratio:1;let beats=downbeatGrid(loaded[active],4),target=quick?old.currentTime:beats.find(b=>b>old.currentTime+.3&&b<old.currentTime+3)||old.currentTime;msg('Preparing '+t.name+(d.shared_words.length?' | shared words: '+d.shared_words.join(', '):''));while(!old.paused&&old.currentTime<target)await new Promise(r=>setTimeout(r,30));let incoming=downbeatGrid(t,16);n.currentTime=incoming[0]||0;n.volume=0;await n.play();let start=performance.now(),duration=Math.max(.2,Math.min(quick?3:8,old.duration-old.currentTime||8))*1000;await new Promise(resolve=>{function step(now){let p=Math.min(1,(now-start)/duration);old.volume=Math.cos(p*Math.PI/2);n.volume=Math.sin(p*Math.PI/2);$('prog').value=p;if(p<1)requestAnimationFrame(step);else resolve()}requestAnimationFrame(step)});old.pause();active=i;msg('Playing '+t.name)}catch(e){msg(e.message)}finally{busy=false}}a.forEach((x,i)=>x.ontimeupdate=()=>{if(i===active&&!busy&&$('auto').checked&&!x.paused&&x.duration-x.currentTime<10)mix(false)});async function refresh(){
+const $=s=>document.getElementById(s),a=[$('a0'),$('a1')];let rows=[],loaded=[null,null],active=0,busy=false,lists=[];function msg(s){$('status').textContent=s;$('library-status').textContent=s}function load(i,t){window.mixmasterConsole?.manual();$('radio').pause();loaded[i]=t;a[i].src='/audio/'+t.id;$('n'+i).textContent=t.title||t.name;document.dispatchEvent(new CustomEvent('deck-loaded',{detail:{index:i,track:t}}));a[i].playbackRate=1;a[i].preservesPitch=true}async function play(t){if(busy)return;window.mixmasterMixer?.start();a.forEach(x=>x.pause());load(active,t);a[active].volume=1;try{await a[active].play()}catch(e){msg('Playback failed')}}async function mix(quick){if(busy||!loaded[active])return;busy=true;let old=a[active],i=1-active,n=a[i];try{let r=await fetch(`/next/${loaded[active].id}?${selectionQuery()}`);if(!r.ok)throw Error('No eligible next track');let d=await r.json(),t=d.track;load(i,t);let ratio=loaded[active].bpm/t.bpm*old.playbackRate;n.playbackRate=ratio>=.92&&ratio<=1.08?ratio:1;let beats=downbeatGrid(loaded[active],4),target=quick?old.currentTime:beats.find(b=>b>old.currentTime+.3&&b<old.currentTime+3)||old.currentTime;msg('Preparing '+t.name+(d.shared_words.length?' | shared words: '+d.shared_words.join(', '):''));while(!old.paused&&old.currentTime<target)await new Promise(r=>setTimeout(r,30));let incoming=downbeatGrid(t,16);n.currentTime=incoming[0]||0;n.volume=0;await n.play();let start=performance.now(),duration=Math.max(.2,Math.min(quick?3:8,old.duration-old.currentTime||8))*1000;await new Promise(resolve=>{function step(now){let p=Math.min(1,(now-start)/duration);old.volume=Math.cos(p*Math.PI/2);n.volume=Math.sin(p*Math.PI/2);$('prog').value=p;if(p<1)requestAnimationFrame(step);else resolve()}requestAnimationFrame(step)});old.pause();active=i;msg('Playing '+t.name)}catch(e){msg(e.message)}finally{busy=false}}a.forEach((x,i)=>x.ontimeupdate=()=>{if(i===active&&!busy&&$('auto').checked&&!x.paused&&x.duration-x.currentTime<10)mix(false)});async function refresh(){
   const response = await fetch('/tracks');
   if (!response.ok) return;
   rows = await response.json();
@@ -68,14 +96,11 @@ const $=s=>document.getElementById(s),a=[$('a0'),$('a1')];let rows=[],loaded=[nu
 }
 async function upload(){for(let f of $('files').files){let d=new FormData();d.append('file',f);let r=await fetch('/upload',{method:'POST',body:d});msg((r.ok?'Imported ':'Failed ')+f.name)}refresh()}async function getLists(){lists=await(await fetch('/playlists')).json();$('lists').replaceChildren(...lists.map(p=>new Option(p.name,p.name)))}function choose(){let p=lists.find(p=>p.name===$('lists').value);if(p){$('pn').value=p.name;$('low').value=p.low;$('high').value=p.high;for(const [key,id] of Object.entries(ruleFields))$(id).value=p[key]??''}}async function save(){let r=await fetch('/playlist',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:$('pn').value,...selectionRules()})});msg(r.ok?'Playlist saved':'Invalid range');await getLists()}getLists();refresh();setInterval(refresh,5000);
 </script>
-<section id=live-station data-view=studio><h2>Live station</h2><select id="profile"><option>club</option><option>background</option><option>workout</option><option>festival</option></select><button onclick="stationStart()">Start station</button><button id=stop-live onclick="fetch('/station/stop',{method:'POST'})">Stop</button><button onclick="fetch('/station/skip',{method:'POST'})">Smart skip</button><button onclick="fetch('/station/skip?quick=true',{method:'POST'})">Quick mix</button><button id=listen-live>Listen live</button><label>Stream quality <select id=stream-quality><option value=mp3>High quality MP3 · 320 kbps</option><option value=flac>Lossless FLAC</option></select></label><audio id="radio" controls></audio><div class=mixer-controls>
-<label>Station master trim <input id=station-master-gain type=range min=-24 max=12 step=.5 value=0><output id=station-master-value>0 dB</output></label>
-<label><input id=station-limiter type=checkbox checked> Station limiter</label>
-</div><div id=station-meter></div><p id=station-limiter-status></p><p id="stationState"></p><p id=station-recovery role=status></p><p id="transitionInfo" style="color:#21d9ed"></p></section><script>
+<section id=live-station data-source=radio><h2>Live station</h2><select id="profile"><option>club</option><option>background</option><option>workout</option><option>festival</option></select><button onclick="stationStart()">Start station</button><button id=stop-live onclick="fetch('/station/stop',{method:'POST'})">Stop</button><button onclick="fetch('/station/skip',{method:'POST'})">Smart skip</button><button onclick="fetch('/station/skip?quick=true',{method:'POST'})">Quick mix</button><button id=listen-live>Listen live</button><label>Stream quality <select id=stream-quality><option value=mp3>High quality MP3 · 320 kbps</option><option value=flac>Lossless FLAC</option></select></label><audio id="radio" controls></audio><p id="stationState"></p><p id=station-recovery role=status></p><p id="transitionInfo" style="color:#21d9ed"></p></section><script>
 async function stationStart(){let r=await fetch('/station/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...selectionRules(),creative:$('creative').checked,profile:$('profile').value})});if(!r.ok)alert((await r.json()).detail);else $('listen-live').click()}
 setInterval(async()=>{let s=await(await fetch('/station/status')).json();document.dispatchEvent(new CustomEvent('station-state',{detail:s}));$('station-recovery').textContent=s.recovery||'';$('transitionInfo').textContent=s.transition? s.transition.technique+' | '+s.transition.fade.toFixed(1)+'s | Wordplay candidates: '+(s.transition.shared_words.join(', ')||'none'):'';$('stationState').textContent=s.error||((s.running?'ON AIR':'OFF AIR')+' | '+(s.current||'Preparing')+' → '+(s.next||'--'))},2000);
 </script>
-<section data-view=studio id=headphone-monitoring>
+<section id=headphone-monitoring>
 <h2>Headphone cue</h2>
 <button id=cue-deck-a type=button>Cue Deck A</button>
 <button id=cue-deck-b type=button>Cue Deck B</button>
@@ -86,7 +111,7 @@ setInterval(async()=>{let s=await(await fetch('/station/status')).json();documen
 <audio id=headphone-player preload=none hidden></audio>
 <audio id=master-monitor hidden></audio>
 </section>
-<section id=live-queue data-view=studio>
+<section id=live-queue data-source=radio>
 <div class=queue-heading><h2>Live Queue</h2><label><input id=queue-autofill type=checkbox checked> Auto DJ refill</label></div>
 <p id=queue-message role=status></p>
 <p id=queue-transition></p>
@@ -133,7 +158,7 @@ async function labStems(){let r=await fetch('/tracks/'+labId()+'/stems',{method:
 async function labStatus(){let r=await fetch('/tracks/'+labId()+'/stems'),d=await r.json();document.getElementById('labmsg').textContent=d.status;let el=document.getElementById('stemlinks');el.replaceChildren();for(let k of d.available||[]){let b=document.createElement('button');b.textContent=k;b.onclick=()=>{let a=document.getElementById('stemplayer');a.src='/tracks/'+labId()+'/stems/'+k;a.play()};el.append(b)}}
 </script>
 
-<section hidden data-view=library><h2>Apple Music</h2><button id="apple-open">Show synced library</button><label><input type=checkbox id=apple-favourites>Favourites only</label><div id="apple-list"></div></section>
+<details class=dock-details id=apple-panel><summary>Apple Music</summary><button id="apple-open">Show synced library</button><label><input type=checkbox id=apple-favourites>Favourites only</label><div id="apple-list"></div></details>
 <section hidden data-view=settings id=audio-settings>
 <h2>Audio outputs</h2>
 <p>Choose outputs for the manual decks, private cues and the live station player on this computer.</p>
@@ -165,5 +190,5 @@ async function labStatus(){let r=await fetch('/tracks/'+labId()+'/stems'),d=awai
 <button id=midi-learn type=button>MIDI Learn</button><button id=midi-clear type=button>Clear mapping</button>
 <p id=midi-status role=status></p><ul id=midi-mappings></ul></section>
 <script src="/static/requests.js" defer></script><script src="/static/midi.js" defer></script>
-<script src="/static/live-queue.js" defer></script><script src="/static/library.js" defer></script><script src="/static/workspace.js" defer></script><script src="/static/radio-console.js" defer></script>
+<script src="/static/live-queue.js" defer></script><script src="/static/library.js" defer></script><script src="/static/workspace.js" defer></script><script src="/static/waveforms.js" defer></script><script src="/static/radio-console.js" defer></script>
 <script src="/static/levels.js" defer></script><script src="/static/decks.js" defer></script><script src="/static/performance.js" defer></script><script src="/static/audio-routing.js" defer></script><script src="/static/preparation.js" defer></script>

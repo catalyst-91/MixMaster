@@ -5,6 +5,7 @@
   const headings = [...document.querySelectorAll('[data-sort]')];
   let sort = 'name';
   let direction = 1;
+  const collections = [...document.querySelectorAll('[data-library-filter]')];
   let rendered = '';
   const ordering = new Intl.Collator(undefined, {numeric:true, sensitivity:'base'});
   const labels = {ready:'Ready', queued:'Queued', analysing:'Analysing', review:'Needs review', error:'Error'};
@@ -42,8 +43,8 @@
     name.title = title(track.name);
     cell(row, track.artist || '—');
     cell(row, track.remix || '—');
-    cell(row, Number.isFinite(track.bpm) ? track.bpm.toFixed(1) : '—');
-    cell(row, track.musical_key || '—');
+    cell(row, Number.isFinite(track.bpm) ? track.bpm.toFixed(1) : '—').className = 'track-bpm';
+    cell(row, track.musical_key || '—').className = 'track-key';
     cell(row, track.genre || '—');
     const state = cell(row, labels[track.status] || track.status);
     state.dataset.trackStatus = track.status;
@@ -108,6 +109,9 @@
     return row;
   }
   function render() {
+    collections.forEach(button => {
+      button.setAttribute('aria-pressed', String(button.dataset.libraryFilter === status.value));
+    });
     const query = search.value.trim().toLowerCase();
     const selected = rows.filter(track => {
       const searchable = [title(track.name),track.title,track.artist,track.remix,track.genre,track.musical_key].join(' ').toLowerCase();
@@ -145,6 +149,10 @@
   });
   search.addEventListener('input', render);
   status.addEventListener('change', render);
+  collections.forEach(button => button.addEventListener('click', () => {
+    status.value = button.dataset.libraryFilter;
+    render();
+  }));
   document.addEventListener('library-updated', render);
   render();
 })();

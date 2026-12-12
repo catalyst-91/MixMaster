@@ -11,11 +11,12 @@
     const panel = deck.closest('.deck');
     const canvas = document.createElement('canvas');
     canvas.className = 'deck-waveform';
-    canvas.width = 720;
+    canvas.width = 1440;
     canvas.height = 92;
     canvas.setAttribute('aria-label', `Deck ${index + 1} waveform`);
-    panel.append(canvas);
+    $('manual-wave-' + index).append(canvas);
     const controls = document.createElement('div');
+    controls.className = 'deck-edit-controls';
     panel.append(controls);
     function button(label, action) {
       const element = document.createElement('button');
@@ -109,7 +110,7 @@
     scratch.addEventListener('pointerup', releaseScratch);
     scratch.addEventListener('lostpointercapture', releaseScratch);
     scratch.addEventListener('pointercancel', releaseScratch);
-    let trackId, beats = [], dirty = false, start = 0, bands = [], request;
+    let trackId, beats = [], dirty = false, start = 0, wave, request;
     const seconds = 12;
     button('Save grid', async () => {
       const track = loaded[index];
@@ -133,33 +134,21 @@
       }
     });
     function paint() {
-      const context = canvas.getContext('2d');
-      const {width, height} = canvas;
-      const x = time => (time - start) / seconds * width;
-      context.fillStyle = '#090e1a';
-      context.fillRect(0, 0, width, height);
-      bands.forEach((band, color) => {
-        context.fillStyle = ['#fa648a', '#50e0ad', '#55a8ff'][color];
-        for (let index = 0; index < band.length; index++) {
-          const level = Math.min(1, band[index] * 3) * height / 3;
-          context.fillRect(index * width / band.length, height * (color + .5) / 3 - level / 2,
-                           width / band.length + .5, level);
-        }
-      });
-      context.fillStyle = '#ffffff60';
-      for (const beat of beats) if (beat >= start && beat <= start + seconds) context.fillRect(x(beat), 0, 1, height);
+      const track = loaded[index];
+      const cues = [];
       if (trackId) {
-        context.fillStyle = '#ffce76';
         for (const slot of [1, 2, 3, 4]) {
           const value = localStorage.getItem(`mixmaster-cue-${trackId}-${slot}`);
-          if (value !== null) {
-            context.fillRect(x(Number(value)), 0, 2, height);
-            context.fillText('Cue ' + slot, x(Number(value)) + 4, 12);
-          }
+          if (value !== null && Number.isFinite(Number(value))) cues.push({slot, time:Number(value)});
         }
       }
-      context.fillStyle = '#fff';
-      context.fillRect(x(deck.currentTime), 0, 2, height);
+      window.mixmasterWaveforms.paint(canvas, {
+        index, start, span:seconds, position:track ? deck.currentTime : null,
+        beats, downbeat:track?.downbeat_index ?? 0,
+        wave:wave ? {...wave, seconds:Math.min(wave.seconds,
+          Number.isFinite(deck.duration) ? Math.max(0, deck.duration - wave.start) : wave.seconds)} : undefined,
+        cues
+      });
     }
     async function syncWaveform(force = false) {
       const track = loaded[index];
@@ -178,21 +167,26 @@
       request = new AbortController();
       const signal = request.signal;
       start = nextStart;
-      bands = [];
+      if (wave?.id !== track.id) wave = undefined;
       paint();
       try {
         const response = await fetch(`/tracks/${encodeURIComponent(track.id)}/waveform-window?start=${start}&seconds=${seconds}`, {signal});
         if (!response.ok) throw new Error('Waveform unavailable.');
         const data = await response.json();
         if (signal.aborted) return;
-        bands = data.bands;
+        wave = {...data, id:track.id};
         paint();
       } catch (error) {
         if (!signal.aborted) status(error.message);
       }
     }
-    deck.addEventListener('loadedmetadata', () => syncWaveform(true));
+    paint();
+    document.addEventListener('deck-loaded', ({detail}) => {
+      if (detail.index === index) syncWaveform(true);
+    });
     deck.addEventListener('timeupdate', () => syncWaveform());
+    deck.addEventListener('durationchange', paint);
+    document.addEventListener('deck-cue-updated', paint);
     canvas.addEventListener('click', event => {
       if (!trackId || !Number.isFinite(deck.duration)) return;
       const rect = canvas.getBoundingClientRect();
@@ -208,30 +202,82 @@
     });
   });
 
-  const pads = $('sample-pads');
-  for (let index = 1; index <= 4; index++) {
-    const label = document.createElement('label');
-    label.textContent = 'Load sample ' + index + ' ';
+  const bank = $('sample-bank');
+  const stopAll = $('sample-stop');
+  const players = [];
+  const refreshStop = () => { stopAll.disabled = players.every(player => player.paused); };
+  stopAll.onclick = () => players.forEach(player => player.pause());
+
+  for (let index = 1; index <= 8; index++) {
+    const slot = document.createElement('div');
+    slot.className = 'sampler-slot';
+    slot.dataset.color = String((index - 1) % 4);
     const file = document.createElement('input');
     file.type = 'file';
     file.accept = 'audio/*';
-    label.append(file);
+    file.hidden = true;
     const pad = document.createElement('button');
-    pad.textContent = 'Play sample ' + index;
-    pad.disabled = true;
+    pad.type = 'button';
+    pad.className = 'sampler-trigger';
+    const number = document.createElement('span');
+    number.className = 'sampler-number';
+    number.textContent = String(index).padStart(2, '0');
+    const icon = document.createElement('span');
+    icon.className = 'sampler-icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = '+';
+    const name = document.createElement('span');
+    name.textContent = 'Load sample';
+    pad.append(number, icon, name);
+    const browse = document.createElement('button');
+    browse.type = 'button';
+    browse.className = 'sampler-replace';
+    browse.textContent = '↥';
+    browse.title = 'Replace sample ' + index;
+    browse.setAttribute('aria-label', browse.title);
+    browse.hidden = true;
+    browse.onclick = () => file.click();
+
     const player = new Audio();
-    let source;
+    players.push(player);
+    let source, filename;
+    function showState() {
+      if (source) {
+        const playing = !player.paused && !player.ended;
+        pad.setAttribute('aria-pressed', String(playing));
+        pad.setAttribute('aria-label', `Pad ${index}: ${playing ? 'Stop' : 'Play'} ${filename}`);
+        icon.textContent = playing ? '■' : '▶';
+      } else pad.setAttribute('aria-label', 'Load sample into pad ' + index);
+      refreshStop();
+    }
+    ['play', 'pause', 'ended'].forEach(event => player.addEventListener(event, showState));
     file.addEventListener('change', () => {
+      const sample = file.files[0];
+      if (!sample) return;
       player.pause();
       if (source) URL.revokeObjectURL(source);
-      source = file.files[0] && URL.createObjectURL(file.files[0]);
-      player.src = source || '';
-      pad.disabled = !source;
+      source = URL.createObjectURL(sample);
+      player.src = source;
+      filename = sample.name;
+      name.textContent = filename.replace(/\.[^.]+$/, '');
+      name.title = filename;
+      browse.hidden = false;
+      file.value = '';
+      showState();
     });
-    pad.onclick = () => {
-      player.currentTime = 0;
-      player.play().catch(error => status(error.message));
+    pad.onclick = async () => {
+      if (!source) return file.click();
+      if (!player.paused) return player.pause();
+      try {
+        player.currentTime = 0;
+        await player.play();
+      } catch (error) {
+        status('Sample could not play: ' + error.message);
+        showState();
+      }
     };
-    pads.append(label, pad);
+    slot.append(pad, browse, file);
+    bank.append(slot);
+    showState();
   }
 })();

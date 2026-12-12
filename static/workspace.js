@@ -1,12 +1,21 @@
 (() => {
   const nav = [...document.querySelectorAll('[data-page]')];
+  for (const [id, destination] of [
+    ['apple-panel', '.browser-sidebar'],
+    ['live-queue', '.performance-sidebar'],
+    ['live-station', '.browser-sidebar'],
+    ['headphone-monitoring', '.performance-sidebar']
+  ]) {
+    document.querySelector(destination).append($(id));
+  }
   function showPage(page) {
     for (const tab of nav) {
       if (tab.dataset.page === page) tab.setAttribute('aria-current', 'page');
       else tab.removeAttribute('aria-current');
     }
     for (const panel of document.querySelectorAll('[data-view]')) {
-      panel.hidden = !panel.dataset.view.split(' ').includes(page);
+      panel.hidden = !panel.dataset.view.split(' ').includes(page) ||
+        Boolean(panel.dataset.source && panel.dataset.source !== document.body.dataset.source);
     }
     if (page !== 'studio' && document.body.classList.contains('performance-only')) {
       $('mobile-performance').click();
@@ -25,11 +34,44 @@
     radio.src = '/station/listen?quality=' + quality.value;
     try {
       await radio.play();
+      return true;
     } catch {
       $('stationState').textContent = 'Click Listen live to enable sound in this browser.';
+      return false;
     }
   }
   $('listen-live').addEventListener('click', listen);
+  const automix = $('automix-start');
+  const automixStatus = $('automix-status');
+  automix.addEventListener('click', async () => {
+    automix.disabled = true;
+    automixStatus.textContent = 'Starting AutoMix…';
+    try {
+      const response = await fetch('/station/automix', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({profile: $('profile').value, creative: $('creative').checked})
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.detail || 'Could not start AutoMix.');
+      }
+      $('console-radio').click();
+      const monitoring = !radio.paused || await listen();
+      automixStatus.textContent = monitoring ?
+        'Main Radio · Local monitor on' : 'Main Radio started. Select Listen live for local audio.';
+    } catch (error) {
+      automixStatus.textContent = error.message;
+    } finally {
+      automix.disabled = false;
+    }
+  });
+  radio.addEventListener('pause', () => {
+    if (automixStatus.textContent === 'Main Radio · Local monitor on') {
+      automixStatus.textContent = 'Local monitor off';
+    }
+  });
+
   $('stop-live').addEventListener('click', () => radio.pause());
   quality.addEventListener('change', () => {
     localStorage.setItem('mixmaster-stream-quality', quality.value);

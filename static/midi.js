@@ -38,10 +38,7 @@
     });
     deck.addEventListener('loadstart', () => {loops[index]=null;});
     for (const band of ['Low','Mid','High']) actions.set(prefix+band+' EQ', {
-      kind:'knob',run:value=>{const element=deck.closest('.deck').querySelector('[aria-label="'+band+' EQ"]');if(element) {
-        element.value=Number(element.min)+(Number(element.max)-Number(element.min))*value/127;
-        element.dispatchEvent(new Event('input',{bubbles:true}));
-      }}
+      kind:'knob',run:value=>slider(prefix+band+' EQ',value)
     });
     actions.set(prefix+'trim',{kind:'knob',run:value=>slider(prefix+'trim',value)});
   });

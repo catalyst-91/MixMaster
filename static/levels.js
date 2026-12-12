@@ -48,6 +48,7 @@
   function displaySaved(data) {
     saved = data;
     gain.value = data.gain_db;
+    gain.dispatchEvent(new Event('mixmaster-control-sync'));
     display.textContent = data.gain_db + ' dB';
     limiter.checked = data.limiter;
   }

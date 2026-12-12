@@ -19,11 +19,12 @@ def build():
         '--collect-all', 'librosa', '--collect-data', 'soundfile',
         '--add-data', str(ROOT / 'static') + ':static',
         '--add-data', str(ROOT / 'index.html') + ':.',
+        '--add-data', str(ROOT / 'guest.html') + ':.',
         '--add-binary', ffmpeg + ':.',
         '--add-binary', ffprobe + ':.',
     ]
     if sys.platform == 'darwin':
-        command += ['--windowed', '--osx-bundle-identifier', 'com.mixmaster.station']
+        command += ['--windowed', '--version', '1.1.0', '--osx-bundle-identifier', 'com.mixmaster.station']
         identity = os.environ.get('MIXMASTER_CODESIGN_IDENTITY')
         if identity:
             command += ['--codesign-identity', identity]
