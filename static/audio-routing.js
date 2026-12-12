@@ -197,7 +197,7 @@
   }
 
   function cueDeck(index) {
-    const live = station?.running && station.decks?.some(Boolean) && !$('radio').paused;
+    const live = station?.running && window.mixmasterConsole?.isRadio();
     const track = live ? station.decks[index] : loaded[index];
     if (!track) {
       cueState.textContent = 'Load a track on Deck ' + (index ? 'B' : 'A') + ' first.';

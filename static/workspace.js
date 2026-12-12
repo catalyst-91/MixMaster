@@ -20,45 +20,6 @@
   const preferred = localStorage.getItem('mixmaster-stream-quality');
   if (preferred === 'flac' && radio.canPlayType('audio/flac')) quality.value = preferred;
   if (!radio.canPlayType('audio/flac')) quality.querySelector('[value=flac]').disabled = true;
-  let station;
-  const widgets = [0, 1].map(index => {
-    const section = $('live-deck-' + index);
-    const platter = document.createElement('div');
-    platter.className = 'platter';
-    platter.setAttribute('aria-hidden', 'true');
-    const summary = document.createElement('div');
-    const role = document.createElement('small');
-    const name = document.createElement('strong');
-    const detail = document.createElement('span');
-    const progress = document.createElement('progress');
-    progress.setAttribute('aria-label', 'Deck ' + (index ? 'B' : 'A') + ' progress');
-    summary.append(role, name, detail, progress);
-    section.append(platter, summary);
-    return {section, role, name, detail, progress};
-  });
-
-  function displayName(name) {
-    try { return decodeURIComponent(name); } catch { return name; }
-  }
-  function clock(seconds) {
-    const whole = Math.floor(seconds || 0);
-    return Math.floor(whole / 60) + ':' + String(whole % 60).padStart(2, '0');
-  }
-  function renderDecks() {
-    const live = !radio.paused && station?.running && station.decks?.some(Boolean);
-    widgets.forEach(({section, role, name, detail, progress}, index) => {
-      const track = live ? station.decks[index] : null;
-      section.hidden = !live;
-      section.closest('.deck').toggleAttribute('data-live', Boolean(live));
-      section.dataset.state = track?.state || 'empty';
-      role.textContent = {playing:'On air', queued:'Cued', mixing:'In the mix'}[track?.state] || 'Standby';
-      name.textContent = track ? displayName(track.name) : 'Waiting for next track';
-      detail.textContent = track ? [clock(track.position), Number.isFinite(track.bpm) ? track.bpm.toFixed(1) + ' BPM' : '', track.key].filter(Boolean).join(' · ') : '';
-      progress.hidden = !(track?.duration > 0);
-      progress.max = track?.duration || 1;
-      progress.value = Math.min(track?.position || 0, progress.max);
-    });
-  }
   async function listen() {
     a.forEach(deck => deck.pause());
     radio.src = '/station/listen?quality=' + quality.value;
@@ -67,7 +28,6 @@
     } catch {
       $('stationState').textContent = 'Click Listen live to enable sound in this browser.';
     }
-    renderDecks();
   }
   $('listen-live').addEventListener('click', listen);
   $('stop-live').addEventListener('click', () => radio.pause());
@@ -75,8 +35,6 @@
     localStorage.setItem('mixmaster-stream-quality', quality.value);
     if (!radio.paused) listen();
   });
-  radio.addEventListener('play', renderDecks);
-  radio.addEventListener('pause', renderDecks);
   radio.addEventListener('error', () => {
     if (quality.value === 'flac') {
       quality.value = 'mp3';
@@ -84,10 +42,7 @@
       listen();
     }
   });
-  document.addEventListener('station-state', event => {
-    station = event.detail;
-    renderDecks();
-  });
+
 
   async function folderRequest(method = 'GET', folder) {
     let url = '/settings/watched-folders';
