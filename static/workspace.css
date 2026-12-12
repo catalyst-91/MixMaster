@@ -74,3 +74,11 @@ li{padding:7px 0;overflow-wrap:anywhere}#library{padding-left:20px}
 #prep-markers li{border-inline-start:3px solid var(--cue-color,#777)}
 #prep-markers strong,#prep-loops strong{display:inline-block;margin-right:8px}
 @media(max-width:730px){.prep-grid{grid-template-columns:1fr}.prep-toolbar label{flex-wrap:wrap}}
+.mixer-controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.mixer-controls label{display:flex;align-items:center;gap:4px}
+.level-pair{margin:8px 0;max-width:620px}
+.level-channel{display:grid;grid-template-columns:18px minmax(40px,1fr) 78px 34px;gap:8px;align-items:center;color:var(--muted);font-size:.8rem}
+.level-channel meter{width:100%;height:11px;accent-color:#79e8b9}
+.level-value{font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap}
+.clip-indicator{font-weight:700;text-align:center;color:#788399}
+.clip-indicator.active{color:#fff;background:#ca3a42;border-radius:4px}

@@ -1,6 +1,59 @@
 (() => {
   const decks = [document.getElementById('a0'), document.getElementById('a1')];
-  let context, outputs, bus, target, bridge;
+  let context, outputs, bus, target, bridge, masterGain, limiter, limiterPath, bypassPath;
+  let masterInput, masterOutput, meterFrame;
+  const meterUI = window.mixmasterMeters;
+  const masterMeter = meterUI.create($('manual-master-meter'));
+  const trim = [];
+  const deckMeters = [];
+  const toGain = db => 10 ** (db / 20);
+  const masterTrim = $('manual-master-gain');
+  const useLimiter = $('manual-limiter');
+
+  function stereoTap(node) {
+    const splitter = context.createChannelSplitter(2);
+    node.connect(splitter);
+    return [0, 1].map(index => {
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 2048;
+      splitter.connect(analyser, index);
+      return { analyser, buffer:new Float32Array(analyser.fftSize) };
+    });
+  }
+
+  function peaks(taps) {
+    return taps.map(({analyser, buffer}) => {
+      analyser.getFloatTimeDomainData(buffer);
+      let peak = 0;
+      for (const value of buffer) peak = Math.max(peak, Math.abs(value));
+      return peak;
+    });
+  }
+
+  function showMeters() {
+    meterFrame = null;
+    if (!context || context.state !== 'running') return;
+    const input = peaks(masterInput);
+    masterMeter(peaks(masterOutput), input.map(level => level >= 1));
+    const limited = useLimiter.checked ? Math.max(0, -limiter.reduction) : 0;
+    $('manual-limiter-status').textContent = limited >= .1 ? 'Limiter reduction · ' + limited.toFixed(1) + ' dB' : '';
+    outputs.forEach(({tap}, i) => {
+      const level = peaks(tap);
+      deckMeters[i](level, level.map(peak => peak >= 1));
+    });
+    if (decks.some(deck => !deck.paused)) meterFrame = requestAnimationFrame(showMeters);
+  }
+  function scheduleMeters() {
+    if (meterFrame == null) meterFrame = requestAnimationFrame(showMeters);
+  }
+  function updateMaster() {
+    if (!context) return;
+    masterGain.gain.setTargetAtTime(toGain(Number(masterTrim.value)), context.currentTime, .01);
+    limiterPath.gain.setTargetAtTime(useLimiter.checked ? 1 : 0, context.currentTime, .01);
+    bypassPath.gain.setTargetAtTime(useLimiter.checked ? 0 : 1, context.currentTime, .01);
+    scheduleMeters();
+  }
+
   let masterSink = '';
   const monitor = $('master-monitor');
 
@@ -47,13 +100,35 @@
     routing = job;
     return job;
   }
-  window.mixmasterMixer = {setOutput: setMixerOutput};
+  window.mixmasterMixer = {setOutput: setMixerOutput, start: audioGraph};
 
   function audioGraph() {
     if (!context) {
       context = new AudioContext();
       bus = context.createGain();
-      outputs = decks.map(deck => {
+      masterGain = context.createGain();
+      masterGain.channelCount = 2;
+      masterGain.channelCountMode = 'explicit';
+      masterGain.gain.value = toGain(Number(masterTrim.value));
+      limiter = context.createDynamicsCompressor();
+      limiter.threshold.value = -3;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 20;
+      limiter.attack.value = .003;
+      limiter.release.value = .12;
+      const ceiling = toGain(-1);
+      const safety = context.createWaveShaper();
+      safety.curve = Float32Array.from({length:4097}, (_, index) =>
+        Math.max(-ceiling, Math.min(ceiling, index / 2048 - 1)));
+      limiterPath = context.createGain();
+      bypassPath = context.createGain();
+      limiterPath.gain.value = useLimiter.checked ? 1 : 0;
+      bypassPath.gain.value = useLimiter.checked ? 0 : 1;
+      masterGain.connect(limiter).connect(safety).connect(limiterPath).connect(bus);
+      masterGain.connect(bypassPath).connect(bus);
+      masterInput = stereoTap(masterGain);
+      masterOutput = stereoTap(bus);
+      outputs = decks.map((deck, index) => {
         const source = context.createMediaElementSource(deck);
         const filters = [['lowshelf', 180], ['peaking', 1000], ['highshelf', 3500]].map(([type, hz]) => {
           const filter = context.createBiquadFilter();
@@ -62,11 +137,16 @@
           return filter;
         });
         const gain = context.createGain();
-        source.connect(filters[0]).connect(filters[1]).connect(filters[2]).connect(gain).connect(bus);
-        return {filters, gain};
+        const input = context.createGain();
+        input.channelCount = 2;
+        input.channelCountMode = 'explicit';
+        input.gain.value = toGain(Number(trim[index].value));
+        const tap = stereoTap(filters[2]);
+        source.connect(input).connect(filters[0]).connect(filters[1]).connect(filters[2]).connect(gain).connect(masterGain);
+        return {filters, gain, input, tap};
       });
     }
-    context.resume().catch(console.error);
+    context.resume().then(scheduleMeters).catch(console.error);
     if (!target) setMixerOutput(masterSink).catch(error => msg(error.message));
   }
   function control(tag, parent, label, action) {
@@ -83,6 +163,13 @@
     return element;
   }
   const mixer = document.getElementById('mixer');
+  masterTrim.oninput = () => {
+    $('manual-master-value').textContent = masterTrim.value + ' dB';
+    updateMaster();
+  };
+  useLimiter.onchange = updateMaster;
+  $('mixer-output-settings').onclick = () => document.querySelector('[data-page=settings]').click();
+
   const crossfader = control('input', mixer, 'Crossfader', value => {
     audioGraph();
     outputs.forEach(({gain}, i) => gain.gain.setTargetAtTime(
@@ -96,6 +183,24 @@
   });
   decks.forEach((deck, i) => {
     const panel = deck.closest('section');
+    const trimLabel = document.createElement('label');
+    const valueLabel = document.createElement('output');
+    trimLabel.append('Trim ');
+    trim[i] = control('input', trimLabel, 'Deck ' + (i ? 'B' : 'A') + ' trim', value => {
+      audioGraph();
+      outputs[i].input.gain.setTargetAtTime(toGain(value), context.currentTime, .01);
+      valueLabel.textContent = value + ' dB';
+    });
+    Object.assign(trim[i], {min:-18,max:12,step:.5,value:0});
+    valueLabel.textContent = '0 dB';
+    trimLabel.append(valueLabel);
+    panel.append(trimLabel);
+    const meter = document.createElement('div');
+    panel.append(meter);
+    deckMeters[i] = meterUI.create(meter);
+    deck.addEventListener('play', audioGraph);
+    deck.addEventListener('pause', () => deckMeters[i]([0,0],[false,false]));
+
     control('button', panel, 'Load selected paused', () => {
       const track = rows.find(row => row.id === labId());
       if (!track) return;
