@@ -37,8 +37,11 @@
   }
   function rowFor(track) {
     const row = document.createElement('tr');
-    const name = cell(row, title(track.name));
+    const name = cell(row, track.title || title(track.name));
     name.className = 'track-name';
+    name.title = title(track.name);
+    cell(row, track.artist || '—');
+    cell(row, track.remix || '—');
     cell(row, Number.isFinite(track.bpm) ? track.bpm.toFixed(1) : '—');
     cell(row, track.musical_key || '—');
     cell(row, track.genre || '—');
@@ -76,6 +79,16 @@
       detail: {id: track.id, action: 'append'}
     }))).disabled = track.status !== 'ready';
     manage(track, 'Reanalyse', () => request('/reanalyze/' + encodeURIComponent(track.id), {method:'POST'}), menu);
+    manage(track, 'Edit track info', async path => {
+      const titleValue = prompt('Track title', track.title || title(track.name));
+      if (titleValue === null) return;
+      const artist = prompt('Artist', track.artist || '');
+      if (artist === null) return;
+      const remix = prompt('Remix / version', track.remix || '');
+      if (remix === null) return;
+      await request(path + '/metadata', {method:'PUT',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({title:titleValue,artist,remix})});
+    }, menu);
     manage(track, 'Set genre', async path => {
       const value = prompt('Track genre', track.genre || '');
       if (value !== null) await request(path + '/genre', {
@@ -97,7 +110,7 @@
   function render() {
     const query = search.value.trim().toLowerCase();
     const selected = rows.filter(track => {
-      const searchable = [title(track.name),track.genre,track.musical_key].join(' ').toLowerCase();
+      const searchable = [title(track.name),track.title,track.artist,track.remix,track.genre,track.musical_key].join(' ').toLowerCase();
       const matchesStatus = !status.value || track.status === status.value ||
         (status.value === 'pending' && ['queued','analysing'].includes(track.status));
       return matchesStatus && searchable.includes(query);
@@ -108,14 +121,14 @@
     rendered = signature;
     selected.sort((a,b) => {
       if (sort === 'bpm') return direction * ((a.bpm ?? 0) - (b.bpm ?? 0));
-      const value = item => sort === 'name' ? title(item.name) : item[sort] || '';
+      const value = item => sort === 'name' ? (item.title || title(item.name)) : item[sort] || '';
       return direction * ordering.compare(value(a), value(b));
     });
     const fragment = document.createDocumentFragment();
     for (const track of selected) fragment.append(rowFor(track));
     if (!selected.length) {
       const empty = document.createElement('tr');
-      cell(empty, rows.length ? 'No tracks match the filters.' : 'Import audio to build your library.').colSpan = 7;
+      cell(empty, rows.length ? 'No tracks match the filters.' : 'Import audio to build your library.').colSpan = 9;
       fragment.append(empty);
     }
     list.replaceChildren(fragment);
