@@ -27,6 +27,18 @@ class ApiTests(unittest.TestCase):
                 return buffer.getvalue()
 
             client = TestClient(app)
+            with tempfile.TemporaryDirectory() as watched:
+                response = client.put('/settings/watched-folders', json={'path': watched})
+                self.assertEqual(response.status_code, 200, response.text)
+                folder = response.json()['folders'][0]
+                self.assertTrue(folder['enabled'])
+                response = client.put('/settings/watched-folders',
+                                      json={'path': folder['path'], 'enabled': False})
+                self.assertFalse(response.json()['folders'][0]['enabled'])
+                response = client.delete('/settings/watched-folders', params={'path': folder['path']})
+                self.assertEqual(response.json()['folders'], [])
+            self.assertEqual(client.get('/station/status').json()['decks'], [None, None])
+            self.assertEqual(client.get('/station/listen', params={'quality': 'unknown'}).status_code, 422)
             self.assertTrue(client.get('/health').json()['ffmpeg'])
             ids = []
             for index, sample in enumerate((42, 64)):

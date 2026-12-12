@@ -93,6 +93,19 @@ def preview_transition(old, new, position, duration, rate, profile, creative):
 class Station:
     def __init__(self,select):
         self.rules=None; self.select=select; self.lock=threading.Lock(); self.clients=[]; self.stop=threading.Event(); self.skip=threading.Event(); self.thread=None; self.current=None; self.error=''; self.low=1; self.high=300; self.creative=True; self.quick=False; self.profile='club'; self.next_name=None; self.transition=None; self.recent=[]
+        self.decks = (None, None)
+    def update_decks(self, slot, playing, incoming=None):
+        decks = [None, None]
+        decks[slot] = playing
+        decks[1 - slot] = incoming
+        self.decks = tuple(decks)
+
+    @staticmethod
+    def deck_track(track, position, duration, state):
+        return {'id': track['id'], 'name': track['name'], 'bpm': track['bpm'],
+                'key': track.get('musical_key'), 'position': position,
+                'duration': duration, 'state': state}
+
     def start(self):
         if not shutil.which('ffmpeg'): raise RuntimeError('FFmpeg is required on PATH')
         if self.thread and self.thread.is_alive(): return
@@ -128,6 +141,8 @@ class Station:
         try:
             self.cue=0; old=self.select(None,self); rate=1.; audio=decode(old['path'], timeout=300, disk_backed=True); self.deadline=time.monotonic(); pos=0; self.current=old['name']; self.recent=[old['id']]
             self.mix_bpm = max(30, old['bpm'] * rate)
+            slot = 0
+            self.update_decks(slot, self.deck_track(old, 0, len(audio) / RATE, 'playing'))
             while not self.stop.is_set():
                 new=self.select(old,self); initial=plan(old,new,pos/RATE,len(audio)/RATE,rate,creative=self.creative,outgoing_cue=self.cue); nr=initial['rate']; cue=initial['cue']; self.transition=initial
                 # Decode ahead in a worker so outgoing playback continues.
@@ -136,6 +151,14 @@ class Station:
                     try:result.put((decode(track['path'],tempo,start,timeout=300,disk_backed=True),None))
                     except Exception as e:result.put((None,e))
                 threading.Thread(target=prepare,daemon=True).start(); self.next_name=new['name']; incoming=None
+                queued = self.deck_track(new, cue, None, 'queued')
+
+                def show_playhead():
+                    duration = self.cue + len(audio) * rate / RATE
+                    self.update_decks(slot, self.deck_track(
+                        old, self.cue + pos * rate / RATE, duration, 'playing'), queued)
+
+                show_playhead()
                 fade_seconds=initial['fade'] if initial['technique']=='Beat-grid blend' else {'background':12,'workout':5,'club':8,'festival':4}.get(self.profile,8)
                 target=max(pos,len(audio)-int(fade_seconds*RATE)); requested=False
                 # Align automatic transition to the last available estimated phrase.
@@ -149,10 +172,10 @@ class Station:
                         decision=plan(old,new,pos/RATE,len(audio)/RATE,rate,self.quick,self.creative,
                                       outgoing_cue=offset)
                         target=min(target,max(pos,int(decision['start']*RATE))); fade_seconds=decision['fade']; self.transition.update(decision,start=target/RATE)
-                    end=min(target,pos+BLOCK); self.publish(audio[pos:end]);pos=end
+                    end=min(target,pos+BLOCK); show_playhead(); self.publish(audio[pos:end]);pos=end
                 if self.stop.is_set():break
                 while result.empty() and pos<len(audio) and not self.stop.is_set():
-                    end=min(len(audio),pos+BLOCK);self.publish(audio[pos:end]);pos=end
+                    end=min(len(audio),pos+BLOCK);show_playhead();self.publish(audio[pos:end]);pos=end
                 while result.empty() and not self.stop.is_set():self.publish(np.zeros((BLOCK,2),np.float32))
                 if self.stop.is_set():break
                 incoming,err=result.get();
@@ -170,17 +193,27 @@ class Station:
                     self.transition.update(technique='Timed word cut', matched_word=word)
                 for j in range(0,len(mixed),BLOCK):
                     if self.stop.is_set():break
+                    self.update_decks(slot, self.deck_track(
+                        old, offset + min(pos + j, len(audio)) * rate / RATE,
+                        offset + len(audio) * rate / RATE, 'mixing'), self.deck_track(
+                        new, cue + min(j, n) * nr / RATE, cue + len(incoming) * nr / RATE, 'mixing'))
                     self.publish(mixed[j:j+BLOCK])
                 old,audio,rate,pos=new,incoming,nr,n;self.current=old['name'];self.error='';self.cue=cue;self.recent=(self.recent+[old['id']])[-10:]
                 self.mix_bpm = max(30, old['bpm'] * rate)
+                slot = 1 - slot
+                self.update_decks(slot, self.deck_track(
+                    old, cue + pos * rate / RATE, cue + len(audio) * rate / RATE, 'playing'))
         except Exception as e:self.error=str(e)
         finally:
             if getattr(self,"writer",None):self.writer.close();self.writer=None
-            self.current=None;self.next_name=None
-    def stream(self):
+            self.current=None;self.next_name=None;self.decks=(None,None)
+    def stream(self, audio_format='mp3'):
+        encoding = (['-c:a', 'flac', '-compression_level', '0', '-f', 'flac']
+                    if audio_format == 'flac' else
+                    ['-c:a', 'libmp3lame', '-b:a', '320k', '-f', 'mp3'])
         q=queue.Queue(64)
         with self.lock:self.clients.append(q)
-        p=subprocess.Popen(['ffmpeg','-nostdin','-v','error','-f','s16le','-ar',str(RATE),'-ac','2','-i','-','-f','mp3','-b:a','192k','-'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        p=subprocess.Popen(['ffmpeg','-nostdin','-v','error','-f','s16le','-ar',str(RATE),'-ac','2','-i','-',*encoding,'-'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
         done=threading.Event()
         def feed():
             try:

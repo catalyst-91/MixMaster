@@ -27,6 +27,7 @@ def db():
 with db() as c:
  c.execute('CREATE TABLE IF NOT EXISTS tracks(id TEXT PRIMARY KEY,name TEXT,path TEXT,bpm REAL,beats TEXT,status TEXT,lyrics TEXT DEFAULT "")')
  c.execute("CREATE TABLE IF NOT EXISTS creative_jobs(track_id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+ c.execute("CREATE TABLE IF NOT EXISTS watched_folders(path TEXT PRIMARY KEY, enabled INTEGER NOT NULL)")
  c.execute("CREATE TABLE IF NOT EXISTS running_channels(name TEXT PRIMARY KEY)")
  c.execute('CREATE TABLE IF NOT EXISTS channel_settings(name TEXT PRIMARY KEY, settings TEXT NOT NULL)')
  c.execute('CREATE TABLE IF NOT EXISTS playlists(name TEXT PRIMARY KEY,low REAL,high REAL)')
@@ -207,9 +208,17 @@ def station_stop():return channel_stop('main')
 @app.post('/station/skip')
 def station_skip(quick:bool=False):station.quick=quick;station.skip.set();return {'ok':True}
 @app.get('/station/status')
-def station_status():return {'transition':station.transition,'current':station.current,'next':station.next_name,'error':station.error,'running':bool(station.thread and station.thread.is_alive())}
+def station_status():return {'transition':station.transition,'decks':station.decks,'current':station.current,'next':station.next_name,'error':station.error,'running':bool(station.thread and station.thread.is_alive())}
 @app.get('/station/listen')
-def station_listen():return StreamingResponse(station.stream(),media_type='audio/mpeg',headers={'Cache-Control':'no-store'})
+def station_listen(quality: str = 'mp3'):
+ return station_audio(station, quality)
+
+
+def station_audio(target, quality):
+ if quality not in ('mp3', 'flac'):
+  raise HTTPException(422, 'Select MP3 or FLAC audio.')
+ return StreamingResponse(target.stream(quality), media_type='audio/flac' if quality == 'flac' else 'audio/mpeg',
+                          headers={'Cache-Control': 'no-store'})
 
 from threading import Lock
 PREPARATION_LOCK = Lock()
@@ -353,9 +362,9 @@ def channel_resume(name: str):
  return {'ok': True}
 
 @app.get('/channels/{name}/listen')
-def channel_listen(name:str):
+def channel_listen(name: str, quality: str = 'mp3'):
  if name not in stations:raise HTTPException(404)
- return StreamingResponse(stations[name].stream(),media_type='audio/mpeg')
+ return station_audio(stations[name], quality)
 @app.post('/channels/{name}/stop')
 def channel_stop(name: str):
  with channel_lock:
@@ -429,33 +438,115 @@ def register_import(ident,name,path):
             (ident,name,str(path),'queued',checksum))
  return None
 
-def inbox_entries():
+AUDIO_SUFFIXES = {'.mp3', '.wav', '.flac', '.ogg', '.m4a'}
+folder_status = {}
+
+
+class WatchedFolder(BaseModel):
+ path: str
+ enabled: bool = True
+
+
+def local_folder_settings(request):
+ if request.client is None or request.client.host not in ('127.0.0.1', '::1', 'testclient'):
+  raise HTTPException(403, 'Manage watched folders from MixMaster on this computer.')
+
+
+@app.get('/settings/watched-folders')
+def watched_folders(request: Request):
+ local_folder_settings(request)
+ with db() as c:
+  rows = [dict(row) for row in c.execute('SELECT * FROM watched_folders ORDER BY path')]
+ return {'inbox': str(WATCH), 'folders': [
+  {**row, 'enabled': bool(row['enabled']), 'status': folder_status.get(row['path'], 'Waiting to scan')}
+  for row in rows
+ ]}
+
+
+@app.put('/settings/watched-folders')
+def save_watched_folder(folder: WatchedFolder, request: Request):
+ local_folder_settings(request)
+ candidate = pathlib.Path(folder.path.strip()).expanduser()
+ if not candidate.is_absolute():
+  raise HTTPException(422, 'Enter the full folder path.')
  try:
-  return list(WATCH.iterdir())
- except OSError as error:
-  print('Inbox unavailable:',error)
-  return ()
+  candidate = candidate.resolve()
+  internal = ROOT.resolve()
+  if candidate == WATCH.resolve() or candidate == internal or internal in candidate.parents:
+   raise HTTPException(422, 'Choose a folder outside the MixMaster data directory.')
+  if folder.enabled and not candidate.is_dir():
+   raise HTTPException(422, 'The folder must exist and be accessible to MixMaster.')
+ except (OSError, RuntimeError) as error:
+  raise HTTPException(422, 'Unable to open the folder.') from error
+ with db() as c:
+  c.execute('INSERT OR REPLACE INTO watched_folders VALUES (?,?)', (str(candidate), folder.enabled))
+ return watched_folders(request)
+
+
+@app.delete('/settings/watched-folders')
+def remove_watched_folder(path: str, request: Request):
+ local_folder_settings(request)
+ with db() as c:
+  c.execute('DELETE FROM watched_folders WHERE path=?', (path,))
+ folder_status.pop(path, None)
+ return watched_folders(request)
+
 
 def watch():
- seen={}
+ observed, imported = {}, {}
  while True:
-  for p in inbox_entries():
-   if not p.is_file() or p.suffix.lower() not in ('.mp3','.wav','.flac','.ogg','.m4a'):continue
+  with db() as c:
+   folders = [pathlib.Path(row['path']) for row in
+              c.execute('SELECT path FROM watched_folders WHERE enabled=1')]
+  visited = set()
+  for folder, archive_inbox in [(WATCH, True), *((path, False) for path in folders)]:
    try:
-    sig=(p.stat().st_size,p.stat().st_mtime_ns)
-    if seen.get(p)!=sig:seen[p]=sig;continue
-    i=uuid.uuid4().hex;dest=MUSIC/(i+p.suffix.lower())
+    entries = list(folder.iterdir())
+    folder_status[str(folder)] = 'Watching'
+   except OSError:
+    folder_status[str(folder)] = 'Folder unavailable'
+    continue
+   for path in entries:
+    if path.suffix.lower() not in AUDIO_SUFFIXES:
+     continue
     try:
-     shutil.copy2(p,dest)
-     existing=register_import(i,p.name,dest)
-    except Exception:
-     dest.unlink(missing_ok=True)
-     raise
-    if existing:dest.unlink()
-    else:analysis_pending.set()
-    archive=WATCH/'imported';archive.mkdir(exist_ok=True);p.rename(archive/(uuid.uuid4().hex[:8]+'-'+p.name));seen.pop(p,None)
-   except Exception as e:print('Inbox:',e)
+     if path.is_symlink() or not path.is_file():
+      continue
+     stat = path.stat()
+     sig = (stat.st_size, stat.st_mtime_ns)
+     visited.add(path)
+     if not sig[0] or observed.get(path) != sig:
+      observed[path] = sig
+      continue
+     if imported.get(path) == sig:
+      continue
+     ident = uuid.uuid4().hex
+     dest = MUSIC / (ident + path.suffix.lower())
+     try:
+      shutil.copy2(path, dest)
+      after = path.stat()
+      if (after.st_size, after.st_mtime_ns) != sig:
+       dest.unlink(missing_ok=True)
+       continue
+      existing = register_import(ident, path.name, dest)
+     except Exception:
+      dest.unlink(missing_ok=True)
+      raise
+     if existing:
+      dest.unlink()
+     else:
+      analysis_pending.set()
+     if archive_inbox:
+      archive = WATCH / 'imported'
+      archive.mkdir(exist_ok=True)
+      path.rename(archive / (uuid.uuid4().hex[:8] + '-' + path.name))
+     imported[path] = sig
+    except (OSError, sqlite3.Error) as error:
+     folder_status[str(folder)] = 'Import error: ' + str(error)
+  observed = {path: sig for path, sig in observed.items() if path in visited}
+  imported = {path: sig for path, sig in imported.items() if path in visited}
   time.sleep(5)
+
 with db() as c:
  if 'sha256' not in [r[1] for r in c.execute('PRAGMA table_info(tracks)')]:c.execute('ALTER TABLE tracks ADD COLUMN sha256 TEXT')
  c.execute('CREATE INDEX IF NOT EXISTS tracks_sha256 ON tracks(sha256)')
