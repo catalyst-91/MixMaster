@@ -1,0 +1,12 @@
+services:
+  mixmaster:
+    build: .
+    environment:
+      MIXMASTER_TOKEN: ${MIXMASTER_TOKEN:?Set an access password before starting}
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - mixmaster-data:/data
+    restart: unless-stopped
+volumes:
+  mixmaster-data:

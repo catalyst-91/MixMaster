@@ -1,0 +1,843 @@
+import sqlite3, pathlib, uuid, shutil, json, re, os, math, subprocess
+from contextlib import closing, contextmanager
+from fastapi import FastAPI, UploadFile, BackgroundTasks, HTTPException
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel
+from paths import DATA as ROOT, SOURCE
+from creative import detect_phrase_starts, estimate_downbeat, selection_cost
+from recovery import rotate_snapshot
+from durable_jobs import DurableJobs
+from genre import classify
+from track_rules import matches, valid_range
+from apple_library import favourite_song_ids, match_local_track
+
+MUSIC=ROOT/'music'; MUSIC.mkdir(exist_ok=True)
+durable = DurableJobs(ROOT / 'library.db')
+RENDERS = ROOT / 'arrangements'
+RENDERS.mkdir(exist_ok=True)
+@contextmanager
+def db():
+ c=sqlite3.connect(ROOT/'library.db',timeout=15)
+ c.row_factory=sqlite3.Row
+ try:
+  with c:
+   yield c
+ finally:
+  c.close()
+with db() as c:
+ c.execute('CREATE TABLE IF NOT EXISTS tracks(id TEXT PRIMARY KEY,name TEXT,path TEXT,bpm REAL,beats TEXT,status TEXT,lyrics TEXT DEFAULT "")')
+ c.execute("CREATE TABLE IF NOT EXISTS creative_jobs(track_id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+ c.execute("CREATE TABLE IF NOT EXISTS running_channels(name TEXT PRIMARY KEY)")
+ c.execute('CREATE TABLE IF NOT EXISTS channel_settings(name TEXT PRIMARY KEY, settings TEXT NOT NULL)')
+ c.execute('CREATE TABLE IF NOT EXISTS playlists(name TEXT PRIMARY KEY,low REAL,high REAL)')
+ c.execute('INSERT OR IGNORE INTO playlists(name,low,high) VALUES ("Dance",120,139)')
+with db() as c:
+ for name,typ in [('musical_key','TEXT'),('energy','REAL'),('genre','TEXT'),('downbeat_index','INTEGER'),('phrase_starts','TEXT'),('audio_profile','TEXT'),('genre_source','TEXT')]:
+  if name not in [r[1] for r in c.execute('PRAGMA table_info(tracks)')]:c.execute(f'ALTER TABLE tracks ADD COLUMN {name} {typ}')
+with db() as c:
+ columns = {row['name'] for row in c.execute('PRAGMA table_info(playlists)')}
+ for name, sql_type in [('genre', 'TEXT'), ('musical_key', 'TEXT'),
+                        ('min_energy', 'REAL'), ('lyric', 'TEXT')]:
+  if name not in columns:
+   c.execute(f'ALTER TABLE playlists ADD COLUMN {name} {sql_type}')
+app=FastAPI()
+def embedded_genre(path):
+ try:
+  result = subprocess.run(
+   ['ffprobe', '-v', 'error', '-show_entries', 'format_tags=genre', '-of', 'json', str(path)],
+   capture_output=True, check=True, timeout=10,
+  )
+  tags = json.loads(result.stdout).get('format', {}).get('tags', {})
+  return next((str(value).strip() for key, value in tags.items()
+               if key.casefold() == 'genre' and str(value).strip()), None)
+ except (OSError, ValueError, subprocess.SubprocessError):
+  return None
+
+
+def analyze(i, p):
+ downbeat, phrases, profile, source = None, [], None, None
+ try:
+  import librosa
+  import numpy as np
+  from performance import audio_profile, features
+
+  y, sr = librosa.load(p, mono=True)
+  onset = librosa.onset.onset_strength(y=y, sr=sr)
+  tempo, frames = librosa.beat.beat_track(onset_envelope=onset, sr=sr)
+  bpm = float(np.asarray(tempo).ravel()[0])
+  beats = librosa.frames_to_time(frames, sr=sr).tolist()
+  accents = [float(max(onset[max(0, frame - 2):frame + 3], default=0))
+             for frame in frames]
+  downbeat = estimate_downbeat(accents)
+  phrases = detect_phrase_starts(beats, accents, downbeat)
+  status = 'ready' if bpm > 0 else 'review'
+  key, energy = features(y, sr)
+  genre = embedded_genre(p)
+  source = 'metadata' if genre else None
+  if bpm > 0:
+   profile, harmony_cues = audio_profile(y, sr, bpm, frames, downbeat)
+   phrases = sorted(set(phrases + harmony_cues))
+   if not genre:
+    with db() as c:
+     examples = c.execute("SELECT genre,audio_profile FROM tracks WHERE id<>? AND genre<>'' "
+                          "AND audio_profile IS NOT NULL AND COALESCE(genre_source,'manual') IN ('manual','metadata')", (i,)).fetchall()
+    genre = classify(profile, examples)
+    source = 'audio' if genre else None
+ except Exception:
+  bpm, beats, status, key, energy, downbeat, genre = None, [], 'error', None, None, None, None
+ with db() as c:
+  updated = c.execute(
+   "UPDATE tracks SET bpm=?,beats=?,status=?,musical_key=?,energy=?,downbeat_index=?,phrase_starts=?,audio_profile=?,"
+   "genre=CASE WHEN genre IS NULL OR genre_source='audio' THEN ? ELSE genre END,"
+   "genre_source=CASE WHEN genre IS NULL OR genre_source='audio' THEN ? ELSE genre_source END "
+   "WHERE id=? AND status='analysing'",
+   (bpm, json.dumps(beats), status, key, energy, downbeat, json.dumps(phrases), json.dumps(profile) if profile else None, genre, source, i),
+  )
+ if updated.rowcount and status in ('ready', 'review') and os.environ.get('MIXMASTER_PREPARE_IMPORTS') == '1':
+  prepare_import(i)
+
+@app.post('/upload')
+def upload(file: UploadFile):
+ ext=pathlib.Path(file.filename or '').suffix.lower()
+ if ext not in ['.wav','.mp3','.flac','.ogg','.m4a']: raise HTTPException(400,'Unsupported format')
+ i=uuid.uuid4().hex;p=MUSIC/(i+ext)
+ try:
+  with p.open('xb') as f: shutil.copyfileobj(file.file,f)
+  existing=register_import(i, file.filename, p)
+ except Exception:
+  p.unlink(missing_ok=True)
+  raise
+ if existing:
+  p.unlink()
+  return {'id':existing,'duplicate':True}
+ analysis_pending.set()
+ return {'id': i}
+@app.get('/tracks')
+def tracks():
+ with db() as c:return [dict(r) for r in c.execute('SELECT id,name,bpm,beats,status,lyrics,musical_key,energy,genre,downbeat_index,phrase_starts FROM tracks')]
+@app.get('/audio/{i}')
+def audio(i:str):
+ with db() as c:r=c.execute('SELECT path FROM tracks WHERE id=?',(i,)).fetchone()
+ if not r:raise HTTPException(404)
+ return FileResponse(track_path(i))
+class Lyrics(BaseModel): lyrics:str
+@app.put('/lyrics/{i}')
+def lyrics(i:str,v:Lyrics):
+ with db() as c:c.execute('UPDATE tracks SET lyrics=? WHERE id=?',(v.lyrics,i))
+ return {'ok':True}
+class TrackRules(BaseModel):
+ low: float = 1
+ high: float = 300
+ genre: str = ''
+ musical_key: str = ''
+ min_energy: float | None = None
+ lyric: str = ''
+
+ def criteria(self):
+  return (self.low, self.high, self.genre.strip(), self.musical_key.strip(),
+          self.min_energy, self.lyric.strip())
+
+class Playlist(TrackRules):
+ name: str
+
+@app.put('/playlist')
+def playlist(v: Playlist):
+ if not v.name.strip() or not valid_range(v.low, v.high, v.min_energy):
+  raise HTTPException(400, 'Invalid playlist name or range')
+ with db() as c:
+  c.execute(
+   'INSERT OR REPLACE INTO playlists(name,low,high,genre,musical_key,min_energy,lyric) VALUES(?,?,?,?,?,?,?)',
+   (v.name.strip(), *v.criteria()),
+  )
+ return {'ok': True}
+
+@app.put('/tracks/{i}/genre')
+def track_genre(i: str, v: dict[str, str]):
+ with db() as c:
+  result = c.execute("UPDATE tracks SET genre=?,genre_source='manual' WHERE id=?", (v.get('genre', '').strip(), i))
+  if not result.rowcount:
+   raise HTTPException(404, 'Track not found')
+ return {'ok': True}
+@app.get('/playlists')
+def playlists():
+ with db() as c:return [dict(r) for r in c.execute('SELECT * FROM playlists')]
+STOP=set('the a an i you it is to and of in on my your we me be for that this'.split())
+def words(s):return set(re.findall(r"[a-z]{3,}",s.lower()))-STOP
+@app.get('/next/{i}')
+def next_track(i: str, low: float = 1, high: float = 300, creative: bool = True,
+               genre: str = '', musical_key: str = '', min_energy: float | None = None,
+               lyric: str = ''):
+ if not valid_range(low, high, min_energy):
+  raise HTTPException(400, 'Invalid selection range')
+ rows=tracks();old=next((r for r in rows if r['id']==i),None)
+ if not old or not old['bpm']:raise HTTPException(404)
+ pool=[r for r in rows if r['id']!=i and matches(r, low, high, genre.strip(), musical_key.strip(), min_energy, lyric.strip())]
+ if not pool:raise HTTPException(404,'No eligible tracks')
+ def score(r):return selection_cost(old,r,creative)
+ r=min(pool,key=score);return {'track':r,'shared_words':sorted(words(old['lyrics'])&words(r['lyrics'])) if creative else []}
+@app.get('/')
+def home():return FileResponse(SOURCE/'index.html')
+
+from fastapi.responses import StreamingResponse
+from engine import Station
+import random
+
+def station_select(old,s):
+ with db() as c: rows=[dict(r) for r in c.execute("SELECT * FROM tracks WHERE status='ready' AND bpm BETWEEN ? AND ?",(s.low,s.high))]
+ if s.rules:
+  rows = [row for row in rows if matches(row, *s.rules)]
+ if not rows:raise RuntimeError('No analysed tracks in station range')
+ for row in rows:
+  row['path'] = str(track_path(row['id']))
+ if not old:return random.choice(rows)
+ pool=[r for r in rows if r['id']!=old['id']] or rows
+ fresh=[r for r in pool if r['id'] not in s.recent]
+ if fresh:pool=fresh
+ return min(pool,key=lambda r:selection_cost(old,r,s.creative))
+station=Station(station_select)
+class StationSettings(TrackRules):
+ creative: bool = True
+ profile: str = 'club'
+@app.post('/station/start')
+def station_start(v: StationSettings):
+ return channel_create('main', v)
+
+@app.post('/station/stop')
+def station_stop():return channel_stop('main')
+@app.post('/station/skip')
+def station_skip(quick:bool=False):station.quick=quick;station.skip.set();return {'ok':True}
+@app.get('/station/status')
+def station_status():return {'transition':station.transition,'current':station.current,'next':station.next_name,'error':station.error,'running':bool(station.thread and station.thread.is_alive())}
+@app.get('/station/listen')
+def station_listen():return StreamingResponse(station.stream(),media_type='audio/mpeg',headers={'Cache-Control':'no-store'})
+
+from threading import Lock
+PREPARATION_LOCK = Lock()
+
+def recognize(i, path, model):
+ with PREPARATION_LOCK:
+  try:
+   from faster_whisper import WhisperModel
+   device = os.getenv('MIXMASTER_WHISPER_DEVICE', 'cpu').lower()
+   if device not in ('cpu', 'cuda'):
+    raise ValueError('Whisper device must be cpu or cuda')
+   recognizer = WhisperModel(
+    str(model), device=device, compute_type='float16' if device == 'cuda' else 'int8',
+    local_files_only=True,
+   )
+   segments,_ = recognizer.transcribe(str(path),word_timestamps=True)
+   data = [{'start': segment.start, 'end': segment.end, 'text': segment.text,
+            'words': [{'start': w.start, 'end': w.end, 'word': w.word} for w in segment.words or []]}
+           for segment in segments]
+   destination = MUSIC/(i+'.lyrics.json')
+   temp = MUSIC/(i+'.'+uuid.uuid4().hex+'.tmp')
+   try:
+    temp.write_text(json.dumps(data),encoding='utf-8')
+    temp.replace(destination)
+   finally:
+    temp.unlink(missing_ok=True)
+   with db() as c:
+    c.execute('UPDATE tracks SET lyrics=? WHERE id=?',(' '.join(x['text'] for x in data),i))
+   (MUSIC/(i+'.lyrics.error')).unlink(missing_ok=True)
+  except Exception as error:
+   (MUSIC/(i+'.lyrics.error')).write_text(str(error),encoding='utf-8')
+   raise
+
+@app.post('/transcribe/{i}')
+def transcribe(i: str):
+ track_path(i)
+ if not (ROOT / 'models' / 'whisper').is_dir():
+  raise HTTPException(400, 'Install local Whisper model first')
+ ident = durable.enqueue('transcription', {'track': i})
+ return {'queued': True, 'job_id': ident}
+
+@app.get('/transcribe/{i}')
+def transcript_status(i:str):
+ track_path(i)
+ error = MUSIC/(i+'.lyrics.error')
+ if error.exists():
+  return {'status':'error','detail':error.read_text(encoding='utf-8')}
+ return {'status':'ready' if (MUSIC/(i+'.lyrics.json')).exists() else 'pending'}
+
+@app.post('/reanalyze/{i}')
+def reanalyze(i: str):
+ with db() as c:
+  r=c.execute('SELECT path FROM tracks WHERE id=?',(i,)).fetchone()
+  if not r:raise HTTPException(404)
+  c.execute("UPDATE tracks SET status='queued' WHERE id=?",(i,))
+ analysis_pending.set()
+ return {'queued': True}
+@app.get('/backup')
+def backup():
+ import tempfile
+ from starlette.background import BackgroundTask
+ f=tempfile.NamedTemporaryFile(suffix='.db',delete=False);f.close()
+ with db() as src, closing(sqlite3.connect(f.name)) as dst:src.backup(dst)
+ return FileResponse(f.name,filename='mixmaster-library.db',background=BackgroundTask(pathlib.Path(f.name).unlink))
+
+from extras import digest, lyric_matches
+import threading, time
+from fastapi import Request
+from fastapi.responses import JSONResponse
+import os, secrets
+TOKEN=os.environ.get('MIXMASTER_TOKEN','')
+@app.middleware('http')
+async def network_guard(request:Request,call_next):
+ if request.client and request.client.host not in ('127.0.0.1','::1','testclient'):
+  import base64
+  expected='Basic '+base64.b64encode(('dj:'+TOKEN).encode()).decode()
+  if not TOKEN or not secrets.compare_digest(request.headers.get('authorization',''),expected):return JSONResponse({'error':'Authentication required'},401,headers={'WWW-Authenticate':'Basic realm="MixMaster"'})
+ return await call_next(request)
+
+stations = {'main': station}
+channel_lock = threading.Lock()
+channel_profiles = {}
+
+def configure_station(target, settings):
+ target.low, target.high = settings.low, settings.high
+ target.creative, target.profile = settings.creative, settings.profile
+ target.rules = settings.criteria()
+
+with db() as c:
+ for row in c.execute('SELECT name, settings FROM channel_settings'):
+  settings = StationSettings.model_validate_json(row['settings'])
+  target = stations.setdefault(row['name'], Station(station_select))
+  configure_station(target, settings)
+  channel_profiles[row['name']] = settings
+
+@app.put('/channels/{name}')
+def channel_create(name: str, v: StationSettings):
+ if not re.fullmatch(r'[a-zA-Z0-9_-]{1,32}', name) or not valid_range(v.low, v.high, v.min_energy):
+  raise HTTPException(400, 'Invalid channel')
+ if v.profile not in ('club', 'background', 'workout', 'festival'):
+  raise HTTPException(400, 'Invalid mix profile')
+ if not shutil.which('ffmpeg'):
+  raise HTTPException(503, 'FFmpeg is required on PATH')
+ with channel_lock:
+  if name not in stations and len(stations) >= 8:
+   raise HTTPException(400, 'Channel limit reached')
+  with db() as c:
+   c.execute('INSERT OR REPLACE INTO channel_settings VALUES (?, ?)', (name, v.model_dump_json()))
+   c.execute('INSERT OR IGNORE INTO running_channels VALUES (?)', (name,))
+  target = stations.setdefault(name, Station(station_select))
+  configure_station(target, v)
+  channel_profiles[name] = v
+  target.start()
+ return {'ok': True}
+
+@app.get('/channels')
+def channels():
+ with channel_lock:
+  return {
+   name: {
+    'current': target.current, 'next': target.next_name, 'error': target.error,
+    'running': bool(target.thread and target.thread.is_alive()),
+    'meter': getattr(target, 'meter', 0),
+    'settings': channel_profiles.get(name, StationSettings()).model_dump(),
+   }
+   for name, target in stations.items()
+  }
+
+@app.post('/channels/{name}/resume')
+def channel_resume(name: str):
+ with channel_lock:
+  target = stations.get(name)
+  if target is None:
+   raise HTTPException(404, 'Channel not found')
+  try:
+   target.start()
+   with db() as c:
+    c.execute('INSERT OR IGNORE INTO running_channels VALUES (?)', (name,))
+  except RuntimeError as error:
+   raise HTTPException(503, str(error)) from error
+ return {'ok': True}
+
+@app.get('/channels/{name}/listen')
+def channel_listen(name:str):
+ if name not in stations:raise HTTPException(404)
+ return StreamingResponse(stations[name].stream(),media_type='audio/mpeg')
+@app.post('/channels/{name}/stop')
+def channel_stop(name: str):
+ with channel_lock:
+  target = stations.get(name)
+  if target is None:
+   raise HTTPException(404, 'Channel not found')
+  with db() as c:
+   c.execute('DELETE FROM running_channels WHERE name=?', (name,))
+  target.stop.set()
+ return {'ok': True}
+@app.post('/channels/{name}/effect/{kind}')
+def channel_effect(name:str,kind:str):
+ if name not in stations or kind not in ('echo','reverb','filter','roll','loop','none'):raise HTTPException(400)
+ stations[name].effect=kind;return {'ok':True}
+@app.post('/channels/{name}/record')
+def record(name:str,enabled:bool=True):
+ if name not in stations:raise HTTPException(404)
+ s=stations[name];s.recording=enabled;return {'ok':True}
+@app.get('/recordings')
+def recordings():return [p.name for p in (ROOT/'recordings').glob('*.wav')]
+@app.get('/recordings/{name}')
+def recording(name:str):
+ p=ROOT/'recordings'/name
+ if p.suffix!='.wav' or not p.is_file():raise HTTPException(404)
+ return FileResponse(p,filename=name)
+@app.get('/wordplay/{a}/{b}')
+def wordplay(a:str,b:str):
+ if not all(re.fullmatch('[a-f0-9]{32}',i) for i in (a,b)):raise HTTPException(400)
+ def read(i):
+  p=MUSIC/(i+'.lyrics.json');return json.loads(p.read_text(encoding='utf-8')) if p.exists() else []
+ return lyric_matches(read(a),read(b))
+class Correction(BaseModel):
+ bpm: float
+ beats: list[float]
+ musical_key: str = ''
+ downbeat_index: int | None = None
+
+@app.put('/tracks/{i}/correction')
+def correction(i:str,v:Correction):
+ if not 30<=v.bpm<=300 or any(not math.isfinite(x) or x<0 for x in v.beats):raise HTTPException(400)
+ beats = sorted(set(v.beats))
+ if v.downbeat_index is not None and not 0 <= v.downbeat_index < min(4, len(beats)):
+  raise HTTPException(400, 'Choose a downbeat among the first four grid beats')
+ with db() as c:
+  if v.downbeat_index is None and 'downbeat_index' not in v.model_fields_set:
+   result = c.execute(
+    "UPDATE tracks SET bpm=?,beats=?,musical_key=?,status='ready',"
+    "downbeat_index=CASE WHEN beats=? THEN downbeat_index ELSE NULL END, phrase_starts=NULL WHERE id=?",
+    (v.bpm, json.dumps(beats), v.musical_key, json.dumps(beats), i),
+   )
+  else:
+   result = c.execute(
+    "UPDATE tracks SET bpm=?,beats=?,musical_key=?,downbeat_index=?,phrase_starts=NULL,status='ready' WHERE id=?",
+    (v.bpm, json.dumps(beats), v.musical_key, v.downbeat_index, i),
+   )
+  if not result.rowcount:
+   raise HTTPException(404, 'Track not found')
+ return {'ok':True}
+WATCH=pathlib.Path(os.environ.get('MIXMASTER_INBOX', ROOT/'inbox')).expanduser()
+WATCH.mkdir(parents=True,exist_ok=True)
+
+def register_import(ident,name,path):
+ backfill_legacy_hashes()
+ checksum=digest(path)
+ with db() as c:
+  c.execute('BEGIN IMMEDIATE')
+  existing=c.execute('SELECT id FROM tracks WHERE sha256=?',(checksum,)).fetchone()
+  if existing:
+   return existing['id']
+  c.execute('INSERT INTO tracks(id,name,path,status,sha256) VALUES(?,?,?,?,?)',
+            (ident,name,str(path),'queued',checksum))
+ return None
+
+def inbox_entries():
+ try:
+  return list(WATCH.iterdir())
+ except OSError as error:
+  print('Inbox unavailable:',error)
+  return ()
+
+def watch():
+ seen={}
+ while True:
+  for p in inbox_entries():
+   if not p.is_file() or p.suffix.lower() not in ('.mp3','.wav','.flac','.ogg','.m4a'):continue
+   try:
+    sig=(p.stat().st_size,p.stat().st_mtime_ns)
+    if seen.get(p)!=sig:seen[p]=sig;continue
+    i=uuid.uuid4().hex;dest=MUSIC/(i+p.suffix.lower())
+    try:
+     shutil.copy2(p,dest)
+     existing=register_import(i,p.name,dest)
+    except Exception:
+     dest.unlink(missing_ok=True)
+     raise
+    if existing:dest.unlink()
+    else:analysis_pending.set()
+    archive=WATCH/'imported';archive.mkdir(exist_ok=True);p.rename(archive/(uuid.uuid4().hex[:8]+'-'+p.name));seen.pop(p,None)
+   except Exception as e:print('Inbox:',e)
+  time.sleep(5)
+with db() as c:
+ if 'sha256' not in [r[1] for r in c.execute('PRAGMA table_info(tracks)')]:c.execute('ALTER TABLE tracks ADD COLUMN sha256 TEXT')
+ c.execute('CREATE INDEX IF NOT EXISTS tracks_sha256 ON tracks(sha256)')
+
+analysis_pending = threading.Event()
+legacy_hash_lock = threading.Lock()
+legacy_hash_ready = False
+
+def backfill_legacy_hashes():
+ global legacy_hash_ready
+ with legacy_hash_lock:
+  if legacy_hash_ready:
+   return
+  with db() as c:
+   pending = c.execute('SELECT id FROM tracks WHERE sha256 IS NULL').fetchall()
+  missing = False
+  for row in pending:
+   try:
+    checksum = digest(track_path(row['id']))
+   except OSError:
+    missing = True
+    continue
+   with db() as c:
+    c.execute('UPDATE tracks SET sha256=? WHERE id=? AND sha256 IS NULL',
+              (checksum, row['id']))
+  legacy_hash_ready = not missing
+
+@app.on_event('startup')
+def start_watch():
+ def scheduled_backup():
+  while True:
+   try:
+    rotate_snapshot(ROOT/'library.db',ROOT/'backups')
+   except (OSError, sqlite3.Error) as error:
+    print('Backup:',error)
+   time.sleep(3600)
+ threading.Thread(target=scheduled_backup,daemon=True).start()
+ threading.Thread(target=backfill_legacy_hashes,daemon=True).start()
+ threading.Thread(target=watch,daemon=True).start()
+ def analyse_queue():
+  with db() as c:
+   c.execute("UPDATE tracks SET status='queued' WHERE status='analysing'")
+  while True:
+   analysis_pending.clear()
+   with db() as c:
+    c.execute('BEGIN IMMEDIATE')
+    row = c.execute("SELECT id FROM tracks WHERE status='queued' ORDER BY rowid LIMIT 1").fetchone()
+    if row:
+     c.execute("UPDATE tracks SET status='analysing' WHERE id=?", (row['id'],))
+   if row is None:
+    analysis_pending.wait(10)
+    continue
+   try:
+    analyze(row['id'], track_path(row['id']))
+   except Exception as error:
+    print('Analysis:', error)
+    with db() as c:
+     c.execute("UPDATE tracks SET status='error' WHERE id=? AND status='analysing'", (row['id'],))
+
+ threading.Thread(target=analyse_queue, daemon=True).start()
+ with db() as c:
+  jobs = c.execute("SELECT track_id FROM creative_jobs WHERE status IN ('queued', 'running')").fetchall()
+  active = c.execute("SELECT name FROM running_channels").fetchall()
+ for row in active:
+  if row['name'] in stations and shutil.which('ffmpeg'):
+   stations[row['name']].start()
+
+ def recover_creative_jobs():
+  for row in jobs:
+   ident = row['track_id']
+   try:
+    prepare_stems(ident, track_path(ident))
+   except HTTPException:
+    set_stem_job(ident, 'error: track unavailable')
+
+ threading.Thread(target=recover_creative_jobs, daemon=True).start()
+ durable.recover()
+ threading.Thread(target=process_durable_jobs, daemon=True).start()
+ manifest_url = os.environ.get('MIXMASTER_UPDATE_MANIFEST')
+ trusted_key = os.environ.get('MIXMASTER_UPDATE_PUBLIC_KEY')
+ if manifest_url and trusted_key:
+  def check_updates():
+   from updates import stage_release
+   while True:
+    try:
+     staged = stage_release(manifest_url, trusted_key, '1.0.0', ROOT / 'updates')
+     if staged:
+      print('Verified update available:', staged)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+     print('Update check:', error)
+    time.sleep(86400)
+  threading.Thread(target=check_updates, daemon=True).start()
+
+
+from remix import waveform, separate, wordplay_cut, layer
+from engine import decode, RATE, preview_transition
+from fastapi.staticfiles import StaticFiles
+app.mount('/static', StaticFiles(directory=SOURCE/'static'), name='static')
+STEMS=ROOT/'stems';STEMS.mkdir(exist_ok=True)
+def track_path(i):
+ with db() as c:r=c.execute('SELECT path FROM tracks WHERE id=?',(i,)).fetchone()
+ if not r:raise HTTPException(404,'Track not found')
+ stored = pathlib.Path(r['path'])
+ if len(stored.parts) == 3 and stored.parts[:2] == ('linked', i):
+  return ROOT / stored
+ local = MUSIC / stored.name.replace(chr(92), '/').rsplit('/', 1)[-1]
+ return local if local.is_file() else stored
+@app.get('/tracks/{i}/waveform')
+def track_waveform(i:str):
+ return waveform(decode(track_path(i)))
+def set_stem_job(ident, status):
+ with db() as c:
+  c.execute('INSERT OR REPLACE INTO creative_jobs VALUES (?, ?)', (ident, status))
+
+def prepare_stems(i, path):
+ with PREPARATION_LOCK:
+  set_stem_job(i, 'running')
+  try:
+   separate(path, STEMS)
+   status = 'ready'
+  except Exception as error:
+   status = 'error: ' + str(error)
+  set_stem_job(i, status)
+
+def prepare_import(i):
+ path=track_path(i)
+ model=ROOT/'models'/'whisper'
+ if model.is_dir() and not (MUSIC/(i+'.lyrics.json')).is_file():
+  durable.enqueue('transcription', {'track': i})
+ if not (STEMS/'htdemucs'/path.stem/'vocals.wav').is_file():
+  prepare_stems(i,path)
+
+@app.post('/tracks/{i}/stems')
+def stems_start(i: str, tasks: BackgroundTasks):
+ path = track_path(i)
+ with db() as c:
+  c.execute('BEGIN IMMEDIATE')
+  job = c.execute('SELECT status FROM creative_jobs WHERE track_id=?', (i,)).fetchone()
+  if job and job['status'] in ('queued', 'running'):
+   return {'status': job['status']}
+  c.execute('INSERT OR REPLACE INTO creative_jobs VALUES (?, ?)', (i, 'queued'))
+ tasks.add_task(prepare_stems, i, path)
+ return {'status': 'queued'}
+
+@app.get('/tracks/{i}/stems')
+def stems_status(i: str):
+ folder = STEMS / 'htdemucs' / track_path(i).stem
+ with db() as c:
+  job = c.execute('SELECT status FROM creative_jobs WHERE track_id=?', (i,)).fetchone()
+ status = job['status'] if job else 'ready' if (folder / 'vocals.wav').exists() else 'not started'
+ return {'status': status, 'available': [path.stem for path in folder.glob('*.wav')]}
+@app.get('/tracks/{i}/stems/{kind}')
+def stem_audio(i:str,kind:str):
+ if kind not in ('vocals','drums','bass','other'):raise HTTPException(400)
+ p=STEMS/'htdemucs'/track_path(i).stem/(kind+'.wav')
+ if not p.is_file():raise HTTPException(404)
+ return FileResponse(p,media_type='audio/wav')
+@app.post('/channels/{name}/skip')
+def channel_skip(name:str,quick:bool=False):
+ if name not in stations:raise HTTPException(404)
+ stations[name].quick=quick;stations[name].skip.set();return {'ok':True}
+
+
+@app.get('/health')
+def health():
+ return {'status': 'ready', 'ffmpeg': bool(shutil.which('ffmpeg'))}
+
+
+@app.get('/apple-library')
+def apple_library(favourites_only: bool = False):
+ snapshot = ROOT / 'apple-library.json'
+ if not snapshot.is_file():
+  raise HTTPException(404, 'Run Apple Music metadata sync first.')
+ try:
+  data = json.loads(snapshot.read_text(encoding='utf-8'))
+ except (OSError, ValueError) as error:
+  raise HTTPException(503, 'Apple Music snapshot could not be read.') from error
+ favourite_ids = favourite_song_ids(data)
+ local = tracks()
+
+ def enrich(song):
+  return {**song, 'local_track_id': match_local_track(song, local)}
+
+ def include(song):
+  return not favourites_only or str(song.get('id')) in favourite_ids
+
+ data['songs'] = [enrich(song) for song in data.get('songs', []) if include(song)]
+ for playlist in data.get('playlists', []):
+  playlist['tracks'] = [enrich(song) for song in playlist.get('tracks', []) if include(song)]
+ return data
+
+@app.get('/tracks/{i}/cues')
+def suggested_cues(i:str):
+ from creative import phrase_grid
+ with db() as c:
+  row=c.execute('SELECT beats, downbeat_index, phrase_starts FROM tracks WHERE id=?',(i,)).fetchone()
+ if not row: raise HTTPException(404)
+ return {'cues':phrase_grid(dict(row))[:8]}
+
+
+@app.get('/tracks/{i}/transition-preview/{incoming}')
+def transition_preview(i: str, incoming: str, position: float, duration: float,
+                       rate: float = 1, profile: str = 'club', creative: bool = True):
+    if not (0 <= position < duration and math.isfinite(duration) and .5 <= rate <= 2):
+        raise HTTPException(422, 'Invalid deck timing')
+    if profile not in ('club', 'background', 'workout', 'festival'):
+        raise HTTPException(422, 'Invalid mix profile')
+    with db() as connection:
+        rows = {row['id']: dict(row) for row in connection.execute(
+            'SELECT * FROM tracks WHERE id IN (?, ?)', (i, incoming))}
+    if i not in rows or incoming not in rows:
+        raise HTTPException(404, 'Track not found')
+    old, new = rows[i], rows[incoming]
+    for track in (old, new):
+        bpm = track['bpm']
+        if not bpm or not math.isfinite(bpm) or bpm <= 0:
+            raise HTTPException(409, 'Analyse both tracks before previewing')
+        track['path'] = track_path(track['id'])
+    try:
+        wav = preview_transition(old, new, position / rate, duration / rate,
+                                 rate, profile, creative)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (OSError, subprocess.SubprocessError) as error:
+        raise HTTPException(503, 'Unable to decode preview audio') from error
+    return Response(wav, media_type='audio/wav', headers={'Cache-Control': 'no-store'})
+
+
+from creative import phrase_grid
+from creative_render import MODES, VOCAL_MODES, arrange, wave_bytes
+
+creative_render_slots = threading.BoundedSemaphore(2)
+
+
+@app.get('/creative/techniques')
+def creative_techniques():
+    return MODES
+
+
+@app.get('/creative/render')
+def creative_clip(mode: str, outgoing: str, incoming: str | None = None):
+    if mode not in MODES:
+        raise HTTPException(422, 'Unknown creative technique')
+    if mode not in ('tone-play', 'beat-juggle') and not incoming:
+        raise HTTPException(422, 'Select two analysed tracks')
+    with db() as connection:
+        rows = {row['id']: dict(row) for row in connection.execute(
+            'SELECT * FROM tracks WHERE id IN (?, ?)', (outgoing, incoming or outgoing))}
+    if outgoing not in rows or (incoming and incoming not in rows):
+        raise HTTPException(404, 'Track not found')
+    left, right = rows[outgoing], rows[incoming or outgoing]
+    if any(not 30 <= (track['bpm'] or 0) <= 300 for track in (left, right)):
+        raise HTTPException(409, 'Analyse the selected tracks first')
+    target = left['bpm']
+    tempo = target / right['bpm']
+    while tempo > 2:
+        tempo /= 2
+    while tempo < .5:
+        tempo *= 2
+    beat = round(RATE * 60 / target)
+    duration = beat * 32 / RATE
+
+    def clip(track, speed, stem=None, semitones=0, length=duration):
+        source = track_path(track['id'])
+        if stem:
+            source = STEMS / 'htdemucs' / source.stem / (stem + '.wav')
+            if not source.is_file():
+                raise HTTPException(409, f"Prepare the {stem} stem for {track['name']} first")
+        cues = phrase_grid(track)
+        rendered = decode(source, speed, cues[0] if cues else 0,
+                          duration=length, timeout=40, pitch=semitones)
+        if not len(rendered):
+            raise ValueError('The analysed cue has no audio')
+        return rendered
+
+    if not creative_render_slots.acquire(blocking=False):
+        raise HTTPException(503, 'Creative renderer is busy')
+    try:
+        pitched = ()
+        if mode == 'tone-play':
+            scale = (0, 3, 7, 3) if (left.get('musical_key') or '').endswith(':min') else (0, 4, 7, 4)
+            pitched = [clip(left, 1, semitones=step, length=beat / RATE) for step in scale]
+            a = b = pitched[0]
+        else:
+            left_stem = 'other' if mode == 'vocal-mashup' else 'vocals' if mode == 'call-response' else None
+            a = clip(left, 1, left_stem)
+            b = a if mode == 'beat-juggle' else clip(right, tempo, 'vocals' if mode in VOCAL_MODES else None)
+        audio = arrange(mode, a, b, beat, RATE, pitched)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    except (OSError, subprocess.SubprocessError) as error:
+        raise HTTPException(503, 'Creative audio render failed') from error
+    finally:
+        creative_render_slots.release()
+    return Response(wave_bytes(audio, RATE), media_type='audio/wav', headers={'Cache-Control': 'no-store'})
+
+
+@app.get('/tracks/{i}/waveform-window')
+def waveform_window(i: str, start: float = 0, seconds: float = 12):
+    if not 0 <= start < 86400 or not 1 <= seconds <= 30:
+        raise HTTPException(422, 'Invalid waveform range')
+    try:
+        audio = decode(track_path(i), start=start, duration=seconds, timeout=20)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise HTTPException(503, 'Unable to decode waveform') from error
+    return {'bands': waveform(audio) if len(audio) else [], 'start': start, 'seconds': seconds}
+
+
+@app.get('/tracks/{i}/scratch-buffer')
+def scratch_buffer(i: str, start: float = 0):
+    if not 0 <= start < 86400:
+        raise HTTPException(422, 'Invalid scratch position')
+    try:
+        audio = decode(track_path(i), start=start, duration=4, timeout=15)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise HTTPException(503, 'Unable to load scratch audio') from error
+    return Response(wave_bytes(audio, RATE), media_type='audio/wav')
+
+
+class ArrangementRequest(BaseModel):
+    mode: str
+    outgoing: str
+    incoming: str | None = None
+
+
+@app.post('/creative/jobs', status_code=202)
+def queue_arrangement(request: ArrangementRequest):
+    if request.mode not in MODES:
+        raise HTTPException(422, 'Unknown creative technique')
+    track_path(request.outgoing)
+    if request.incoming:
+        track_path(request.incoming)
+    elif request.mode not in ('beat-juggle', 'tone-play'):
+        raise HTTPException(422, 'Select two analysed tracks')
+    return {'id': durable.enqueue('arrangement', request.model_dump())}
+
+
+@app.get('/jobs/{ident}')
+def job_status(ident: str):
+    status = durable.status(ident)
+    if status is None:
+        raise HTTPException(404, 'Job not found')
+    return status
+
+
+@app.get('/creative/jobs/{ident}/audio')
+def arrangement_audio(ident: str):
+    status = job_status(ident)
+    path = RENDERS / (status['id'] + '.wav')
+    if status['kind'] != 'arrangement' or status['status'] != 'ready' or not path.is_file():
+        raise HTTPException(404, 'Arrangement audio is unavailable')
+    return FileResponse(path, media_type='audio/wav')
+
+
+def process_durable_jobs():
+    while True:
+        try:
+            job = durable.claim()
+            if job is None:
+                time.sleep(1)
+                continue
+            ident, kind, payload = job
+            try:
+                if kind == 'transcription':
+                    track = payload['track']
+                    recognize(track, track_path(track), ROOT / 'models' / 'whisper')
+                elif kind == 'arrangement':
+                    destination = RENDERS / (ident + '.wav')
+                    temporary = destination.with_suffix('.partial')
+                    try:
+                        temporary.write_bytes(creative_clip(**payload).body)
+                        temporary.replace(destination)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+                else:
+                    raise ValueError('Unknown job type')
+            except HTTPException as error:
+                durable.finish(ident, str(error.detail))
+            except Exception as error:
+                durable.finish(ident, str(error) or type(error).__name__)
+            else:
+                durable.finish(ident)
+        except sqlite3.Error as error:
+            print('Durable job queue:', error)
+            time.sleep(2)

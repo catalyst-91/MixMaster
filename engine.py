@@ -1,0 +1,200 @@
+"""Server-side continuous PCM mixer; independent of browser playback."""
+import subprocess, threading, queue, time, shutil, tempfile
+import numpy as np
+import pathlib, wave, uuid
+from creative_render import wave_bytes
+from extras import LiveEffect, lyric_matches
+from paths import DATA
+from creative import plan, phrase_grid, aligned_wordplay, lyric_phrase_matches, transition_effect
+from remix import wordplay_cut
+import json
+from performance import transition
+RATE=44100
+BLOCK=4096
+
+def decode(path, tempo=1.0, start=0, *, duration=None, timeout=None, pitch=0, disk_backed=False):
+    factor = 2 ** (pitch / 12)
+    filters = f'atempo={tempo / factor:.6f},loudnorm=I=-16:TP=-2:LRA=11'
+    if pitch:
+        filters = f'aresample={RATE},asetrate={round(RATE * factor)},aresample={RATE},' + filters
+    cmd=['ffmpeg','-nostdin','-v','error','-ss',str(start),'-i',str(path),'-vn','-af',filters,'-f','f32le','-ac','2','-ar',str(RATE),'-']
+    if duration is not None:
+        cmd[-1:-1] = ['-t', str(duration)]
+    if disk_backed:
+        # Let FFmpeg write directly to a temporary file. Only slices enter the
+        # working set while the station plays or mixes the two decks.
+        with tempfile.TemporaryFile() as pcm:
+            subprocess.run(cmd, stdout=pcm, check=True, timeout=timeout)
+            frames = pcm.tell() // 8
+            if not frames:
+                raise ValueError('Track did not decode to audio')
+            return np.memmap(pcm, dtype='<f4', mode='r', shape=(frames, 2))
+    return np.frombuffer(subprocess.check_output(cmd, timeout=timeout),dtype='<f4').reshape(-1,2).copy()
+
+def blend(a,b):
+    n=min(len(a),len(b)); x=np.linspace(0,np.pi/2,n,dtype=np.float32)[:,None]
+    return np.clip(a[-n:]*np.cos(x)+b[:n]*np.sin(x),-1,1) if n else np.empty((0,2),np.float32)
+
+def timed_transition(old, new, a, b, outgoing_cue, rate, position, cue, incoming_rate):
+    def read_words(track):
+        try:
+            return (DATA / 'music' / (track['id'] + '.lyrics.json')).read_text(encoding='utf-8')
+        except OSError:
+            return '[]'
+
+    try:
+        left, right = json.loads(read_words(old)), json.loads(read_words(new))
+        matches = lyric_matches(left, right, related=True) + lyric_phrase_matches(left, right)
+        hit = aligned_wordplay(matches, outgoing_cue, rate, position, len(a)/RATE, cue,
+                             incoming_rate)
+    except (ValueError, TypeError, KeyError):
+        return None, None
+    if not hit:
+        return None, None
+    outgoing, incoming, word = hit
+    return wordplay_cut(a, b, outgoing, incoming, fade=.06), word
+
+
+def mix_transition(outgoing, incoming, old, new, profile, creative):
+    kind = transition_effect(old, new, profile) if creative else 'none'
+    mixed = transition(outgoing, incoming, profile)
+    if kind == 'none' or len(mixed) < 2:
+        return mixed, kind
+    processed = LiveEffect(kind, RATE, max(30, old['bpm'])).process(mixed)
+    wet = (.25 * np.sin(np.linspace(0, np.pi, len(mixed))))[:, None]
+    return (mixed + wet * (processed - mixed)).astype(np.float32), kind
+
+
+def preview_transition(old, new, position, duration, rate, profile, creative):
+    """Render a short preview using the station's planner and transition DSP."""
+    decision = plan(old, new, position, duration, rate, creative=creative)
+    start, fade = decision['start'], min(decision['fade'], 12)
+    cue, incoming_rate = decision['cue'], decision['rate']
+    lead = min(start, 2)
+    outgoing = decode(old['path'], rate, (start - lead) * rate,
+                      duration=lead + fade, timeout=30)
+    incoming = decode(new['path'], incoming_rate, cue, duration=fade + 2, timeout=30)
+    lead_frames = min(round(lead * RATE), len(outgoing))
+    frames = min(round(fade * RATE), len(outgoing) - lead_frames, len(incoming))
+    if frames == 0:
+        raise ValueError('Choose a position with audio remaining on both tracks.')
+    outgoing_tail = outgoing[lead_frames:lead_frames + frames]
+    incoming_head = incoming[:frames]
+    mixed = None
+    if creative:
+        mixed, _ = timed_transition(old, new, outgoing_tail, incoming_head,
+                                    0, rate, start, cue, incoming_rate)
+    if mixed is None:
+        mixed, _ = mix_transition(outgoing_tail, incoming_head, old, new, profile, creative)
+    pcm = np.concatenate((outgoing[:lead_frames], mixed, incoming[frames:frames + 2 * RATE]))
+    return wave_bytes(pcm, RATE)
+
+
+class Station:
+    def __init__(self,select):
+        self.rules=None; self.select=select; self.lock=threading.Lock(); self.clients=[]; self.stop=threading.Event(); self.skip=threading.Event(); self.thread=None; self.current=None; self.error=''; self.low=1; self.high=300; self.creative=True; self.quick=False; self.profile='club'; self.next_name=None; self.transition=None; self.recent=[]
+    def start(self):
+        if not shutil.which('ffmpeg'): raise RuntimeError('FFmpeg is required on PATH')
+        if self.thread and self.thread.is_alive(): return
+        self.stop.clear(); self.skip.clear(); self.thread=threading.Thread(target=self.run,daemon=True); self.thread.start()
+    def publish(self,data):
+        self.meter=float(np.sqrt(np.mean(data**2))) if len(data) else 0
+        kind=getattr(self,'effect','none')
+        if kind == 'none':
+            self.live_effect = None
+        else:
+            bpm = self.mix_bpm
+            processor = getattr(self, 'live_effect', None)
+            if processor is None or (processor.kind, processor.bpm) != (kind, bpm):
+                processor = self.live_effect = LiveEffect(kind, RATE, bpm)
+            data = processor.process(data)
+        raw=np.clip(data*32767,-32768,32767).astype('<i2').tobytes()
+        if getattr(self,'recording',False):
+            if not getattr(self,'writer',None):
+                folder=DATA/'recordings';folder.mkdir(exist_ok=True)
+                self.writer=wave.open(str(folder/(uuid.uuid4().hex+'.wav')),'wb');self.writer.setparams((2,2,RATE,0,'NONE','not compressed'))
+            self.writer.writeframes(raw)
+        elif getattr(self,'writer',None):self.writer.close();self.writer=None
+        with self.lock:
+            for q in self.clients[:]:
+                try:q.put_nowait(raw)
+                except queue.Full:
+                    try:q.get_nowait();q.put_nowait(raw)
+                    except queue.Empty:pass
+        self.deadline = max(self.deadline, time.monotonic() - BLOCK/RATE) + len(data)/RATE
+        self.stop.wait(max(0, self.deadline-time.monotonic()))
+    def run(self):
+        self.live_effect = None
+        try:
+            self.cue=0; old=self.select(None,self); rate=1.; audio=decode(old['path'], timeout=300, disk_backed=True); self.deadline=time.monotonic(); pos=0; self.current=old['name']; self.recent=[old['id']]
+            self.mix_bpm = max(30, old['bpm'] * rate)
+            while not self.stop.is_set():
+                new=self.select(old,self); initial=plan(old,new,pos/RATE,len(audio)/RATE,rate,creative=self.creative,outgoing_cue=self.cue); nr=initial['rate']; cue=initial['cue']; self.transition=initial
+                # Decode ahead in a worker so outgoing playback continues.
+                result=queue.Queue(1)
+                def prepare(track=new,tempo=nr,start=cue):
+                    try:result.put((decode(track['path'],tempo,start,timeout=300,disk_backed=True),None))
+                    except Exception as e:result.put((None,e))
+                threading.Thread(target=prepare,daemon=True).start(); self.next_name=new['name']; incoming=None
+                fade_seconds=initial['fade'] if initial['technique']=='Beat-grid blend' else {'background':12,'workout':5,'club':8,'festival':4}.get(self.profile,8)
+                target=max(pos,len(audio)-int(fade_seconds*RATE)); requested=False
+                # Align automatic transition to the last available estimated phrase.
+                offset=getattr(self,'cue',0)
+                points=[int(x/rate*RATE) for x in phrase_grid(old, offset=offset) if pos <= x/rate*RATE <= target]
+                if points:target=points[-1]
+                self.transition.update(start=target/RATE,fade=fade_seconds)
+                while pos<target and not self.stop.is_set():
+                    if self.skip.is_set() and not requested:
+                        self.skip.clear(); requested=True
+                        decision=plan(old,new,pos/RATE,len(audio)/RATE,rate,self.quick,self.creative,
+                                      outgoing_cue=offset)
+                        target=min(target,max(pos,int(decision['start']*RATE))); fade_seconds=decision['fade']; self.transition.update(decision,start=target/RATE)
+                    end=min(target,pos+BLOCK); self.publish(audio[pos:end]);pos=end
+                if self.stop.is_set():break
+                while result.empty() and pos<len(audio) and not self.stop.is_set():
+                    end=min(len(audio),pos+BLOCK);self.publish(audio[pos:end]);pos=end
+                while result.empty() and not self.stop.is_set():self.publish(np.zeros((BLOCK,2),np.float32))
+                if self.stop.is_set():break
+                incoming,err=result.get();
+                if err:raise err
+                n=min(int(fade_seconds*RATE),len(audio)-pos,len(incoming))
+                outgoing, entry = audio[pos:pos+n], incoming[:n]
+                mixed, word = (None, None)
+                if self.creative and not requested and n:
+                    mixed, word = timed_transition(old, new, outgoing, entry, offset, rate,
+                                                   pos/RATE, cue, nr)
+                if mixed is None:
+                    mixed, kind = mix_transition(outgoing, entry, old, new, self.profile, self.creative)
+                    self.transition.update(effect=kind)
+                else:
+                    self.transition.update(technique='Timed word cut', matched_word=word)
+                for j in range(0,len(mixed),BLOCK):
+                    if self.stop.is_set():break
+                    self.publish(mixed[j:j+BLOCK])
+                old,audio,rate,pos=new,incoming,nr,n;self.current=old['name'];self.error='';self.cue=cue;self.recent=(self.recent+[old['id']])[-10:]
+                self.mix_bpm = max(30, old['bpm'] * rate)
+        except Exception as e:self.error=str(e)
+        finally:
+            if getattr(self,"writer",None):self.writer.close();self.writer=None
+            self.current=None;self.next_name=None
+    def stream(self):
+        q=queue.Queue(64)
+        with self.lock:self.clients.append(q)
+        p=subprocess.Popen(['ffmpeg','-nostdin','-v','error','-f','s16le','-ar',str(RATE),'-ac','2','-i','-','-f','mp3','-b:a','192k','-'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        done=threading.Event()
+        def feed():
+            try:
+                while not done.is_set():
+                    try:data=q.get(timeout=1)
+                    except queue.Empty:data=bytes(BLOCK*4)
+                    p.stdin.write(data);p.stdin.flush()
+            except (BrokenPipeError,OSError):pass
+        threading.Thread(target=feed,daemon=True).start()
+        try:
+            while True:
+                data=p.stdout.read(4096)
+                if not data:break
+                yield data
+        finally:
+            done.set();p.kill();p.wait()
+            with self.lock:self.clients.remove(q)
