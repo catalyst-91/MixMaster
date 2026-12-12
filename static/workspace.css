@@ -62,3 +62,15 @@ li{padding:7px 0;overflow-wrap:anywhere}#library{padding-left:20px}
 .output-grid label{display:grid;gap:5px}
 .output-grid select{width:100%;margin:0;min-width:0}
 #headphone-monitoring input[type=range]{vertical-align:middle;width:min(145px,100%)}
+.prep-toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.prep-toolbar h2{margin:0 auto 0 0}
+.prep-toolbar label{display:inline-flex;align-items:center;gap:4px}
+#prep-track{max-width:min(420px,100%)}#prep-wave{display:block;width:100%;height:clamp(145px,24vw,240px);background:#09111b;border-radius:8px;cursor:crosshair}
+#prep-bpm,#prep-loop-in,#prep-loop-out{width:96px}
+.prep-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.prep-grid h3{font-size:.95rem}
+#prep-markers,#prep-loops{padding:0;list-style:none}
+#prep-markers li,#prep-loops li{border-bottom:1px solid var(--border);padding:5px}
+#prep-markers li{border-inline-start:3px solid var(--cue-color,#777)}
+#prep-markers strong,#prep-loops strong{display:inline-block;margin-right:8px}
+@media(max-width:730px){.prep-grid{grid-template-columns:1fr}.prep-toolbar label{flex-wrap:wrap}}

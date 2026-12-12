@@ -59,6 +59,10 @@
     const actions = row.insertCell();
     actions.className = 'track-actions';
     action(actions, 'Play', () => play({...track, name:title(track.name)}));
+    action(actions, 'Prepare', () => {
+      document.querySelector('[data-page=prep]').click();
+      document.dispatchEvent(new CustomEvent('prepare-track', {detail:track.id}));
+    });
     action(actions, 'Play Next', () => document.dispatchEvent(new CustomEvent('queue-track', {
       detail: {id: track.id, action: 'next'}
     }))).disabled = track.status !== 'ready';
