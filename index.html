@@ -48,6 +48,17 @@ async function upload(){for(let f of $('files').files){let d=new FormData();d.ap
 async function stationStart(){let r=await fetch('/station/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...selectionRules(),creative:$('creative').checked,profile:$('profile').value})});if(!r.ok)alert((await r.json()).detail);else $('listen-live').click()}
 setInterval(async()=>{let s=await(await fetch('/station/status')).json();document.dispatchEvent(new CustomEvent('station-state',{detail:s}));$('transitionInfo').textContent=s.transition? s.transition.technique+' | '+s.transition.fade.toFixed(1)+'s | Wordplay candidates: '+(s.transition.shared_words.join(', ')||'none'):'';$('stationState').textContent=s.error||((s.running?'ON AIR':'OFF AIR')+' | '+(s.current||'Preparing')+' → '+(s.next||'--'))},2000);
 </script>
+<section data-view=studio id=headphone-monitoring>
+<h2>Headphone cue</h2>
+<button id=cue-deck-a type=button>Cue Deck A</button>
+<button id=cue-deck-b type=button>Cue Deck B</button>
+<button id=stop-headphone-cue type=button>Stop cue</button>
+<button id=open-output-settings type=button>Output settings</button>
+<label>Headphone level <input id=headphone-level type=range min=0 max=1 step=.01 value=.55></label>
+<p id=headphone-state role=status></p>
+<audio id=headphone-player preload=none hidden></audio>
+<audio id=master-monitor hidden></audio>
+</section>
 <section id=live-queue data-view=studio>
 <div class=queue-heading><h2>Live Queue</h2><label><input id=queue-autofill type=checkbox checked> Auto DJ refill</label></div>
 <p id=queue-message role=status></p>
@@ -56,7 +67,7 @@ setInterval(async()=>{let s=await(await fetch('/station/status')).json();documen
 <div><h3>Play order</h3><ol id=queue-items></ol></div>
 <div><h3>Auto DJ suggestions</h3><ul id=queue-suggestions></ul></div>
 </div>
-<audio id=queue-preview controls hidden></audio>
+<button id=queue-headphone-preview type=button hidden>Audition in headphones</button><audio id=queue-preview controls hidden></audio>
 </section>
 <section hidden data-view=settings><h2>Maintenance</h2><a style="color:#21d9ed" href="/backup">Download library database backup</a><p>Audio files and local models must be backed up separately.</p></section><section hidden data-view=broadcast><h2>Broadcast & performance</h2><input id="channelName" value="workout"><button onclick="channelStart()">Save and start channel</button><button onclick="channelStart(true)">Resume saved channel</button><button onclick="channelStop()">Stop channel</button><audio id="channelAudio" controls></audio><div id="channelList"></div><h3>Live effects · main station</h3><div id="fxPads"></div><button onclick="fetch('/channels/main/record?enabled=true',{method:'POST'})">Record WAV</button><button onclick="fetch('/channels/main/record?enabled=false',{method:'POST'})">Finish recording</button><button onclick="showRecordings()">Show recordings</button><div id="recordings"></div><p>Drop files into the inbox folder for automatic import. Echo and reverb follow the playing tempo.</p></section><script>
 async function channelStart(resume=false){let n=encodeURIComponent(document.getElementById('channelName').value);let r=await fetch('/channels/'+n+(resume?'/resume':''),resume?{method:'POST'}:{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...selectionRules(),profile:$('profile').value,creative:$('creative').checked})});if(!r.ok){alert(await r.text());return}let a=document.getElementById('channelAudio');a.src='/channels/'+n+'/listen';a.play()}
@@ -74,6 +85,18 @@ async function labStatus(){let r=await fetch('/tracks/'+labId()+'/stems'),d=awai
 </script>
 
 <section hidden data-view=library><h2>Apple Music</h2><button id="apple-open">Show synced library</button><label><input type=checkbox id=apple-favourites>Favourites only</label><div id="apple-list"></div></section>
+<section hidden data-view=settings id=audio-settings>
+<h2>Audio outputs</h2>
+<p>Choose outputs for the manual decks, private cues and the live station player on this computer.</p>
+<div class=output-grid>
+<label>Master · manual decks <select id=output-master></select></label>
+<label>Headphones · cue preview <select id=output-headphones></select></label>
+<label>Stream · live station monitor <select id=output-stream></select></label>
+</div>
+<button id=refresh-outputs type=button>Refresh devices</button>
+<button id=authorize-output type=button hidden>Choose another audio device</button>
+<p id=output-state role=status></p>
+</section>
 <section hidden data-view=settings id=watch-settings>
 <h2>Watched folders</h2>
 <p>MixMaster copies new audio files into its library and leaves the originals in place.</p>
@@ -83,4 +106,4 @@ async function labStatus(){let r=await fetch('/tracks/'+labId()+'/stems'),d=awai
 <ul id=watch-folders></ul>
 </section>
 <script src="/static/live-queue.js" defer></script><script src="/static/library.js" defer></script><script src="/static/workspace.js" defer></script>
-<script src="/static/decks.js" defer></script><script src="/static/performance.js" defer></script>
+<script src="/static/decks.js" defer></script><script src="/static/performance.js" defer></script><script src="/static/audio-routing.js" defer></script>
