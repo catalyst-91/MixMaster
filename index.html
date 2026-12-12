@@ -4,6 +4,7 @@
   <nav aria-label="Workspace">
     <button data-page="studio" aria-current="page">Studio</button>
     <button data-page="library">Library</button>
+    <button data-page="prep">Prepare</button>
     <button data-page="creative">Creative Lab</button>
     <button data-page="broadcast">Broadcast</button>
     <button data-page="settings">Settings</button>
@@ -76,6 +77,28 @@ for(let k of ['echo','reverb','filter','roll','loop','none']){let b=document.cre
 async function showRecordings(){let d=document.getElementById('recordings');d.replaceChildren();for(let n of await (await fetch('/recordings')).json()){let a=document.createElement('a');a.href='/recordings/'+encodeURIComponent(n);a.textContent=n;a.style.display='block';d.append(a)}}
 setInterval(async()=>{try{let d=document.getElementById('channelList');d.replaceChildren();for(let [n,s] of Object.entries(await(await fetch('/channels')).json())){let p=document.createElement('p');p.textContent=n+' · '+(s.current||s.error||'Idle');let m=document.createElement('meter');m.max=1;m.value=s.meter;p.append(m);d.append(p)}}catch(e){}},2000)
 </script>
+<section hidden data-view=prep id=preparation>
+<div class=prep-toolbar><h2>Track preparation</h2><label>Track <select id=prep-track></select></label>
+<label>Waveform zoom <select id=prep-zoom><option value=4>4 seconds</option><option value=8 selected>8 seconds</option><option value=16>16 seconds</option><option value=30>30 seconds</option></select></label></div>
+<audio id=prep-player controls preload=metadata></audio>
+<canvas id=prep-wave width=1200 height=240 aria-label="Track waveform and cue markers"></canvas>
+<div class=prep-toolbar>
+<button type=button id=prep-back>Previous window</button><button type=button id=prep-forward>Next window</button>
+<label>Waveform action <select id=prep-action><option value=seek>Seek</option><option value=beats>Edit beats</option></select></label>
+<label>Grid BPM <input type=number min=30 max=300 step=.01 id=prep-bpm></label>
+<label>First downbeat <select id=prep-downbeat><option value="">Automatic</option><option value=0>Beat 1</option><option value=1>Beat 2</option><option value=2>Beat 3</option><option value=3>Beat 4</option></select></label>
+<button type=button id=prep-save-grid>Save beat grid</button></div>
+<div class=prep-grid>
+<div><h3>Cue markers</h3><button type=button id=prep-suggest>Suggest cues</button><ul id=prep-markers></ul></div>
+<div><h3>Saved loops</h3><div class=prep-toolbar>
+<label>Loop name <input id=prep-loop-name maxlength=32 placeholder="Loop name"></label>
+<label>Start <input type=number min=0 step=.001 id=prep-loop-in></label><button type=button id=prep-loop-start>Set start</button>
+<label>End <input type=number min=0 step=.001 id=prep-loop-out></label><button type=button id=prep-loop-end>Set end</button>
+<button type=button id=prep-add-loop>Add loop</button><button type=button id=prep-stop-loop>Stop loop</button></div>
+<ul id=prep-loops></ul></div>
+</div>
+<button type=button id=prep-save>Save cues and loops</button><p id=prep-status role=status></p>
+</section>
 <section hidden data-view=creative><h2>Creative Lab</h2><p>Offline stem preparation and RGB frequency overview</p><select id=labtrack></select><button id="grid-edit">Edit beat grid</button><button onclick="labWave()">Analyse waveform</button><button onclick="labStems()">Separate stems</button><button onclick="labStatus()">Stem status</button><canvas id=rgb width=900 height=140 style="width:100%;background:#080b12"></canvas><p id=labmsg></p><audio id=stemplayer controls></audio><div id=stemlinks></div><fieldset id=creative-render><legend>Creative arrangement</legend><label>Incoming track <select id=creative-incoming></select></label><label>Technique <select id=creative-mode></select></label><button type=button id=creative-run>Render arrangement</button><p id=creative-result role=status></p><audio id=creative-audio controls hidden></audio><a id=creative-download hidden download=MixMaster-arrangement.wav>Download WAV</a></fieldset></section><script>
 async function labList(){let r=await fetch('/tracks'),ts=await r.json(),s=document.getElementById('labtrack');let prev=s.value;s.replaceChildren();for(let t of ts){let o=document.createElement('option');o.value=t.id;o.textContent=t.name;s.append(o)}if(ts.some(t=>t.id===prev))s.value=prev}labList();setInterval(labList,10000);
 const labId=()=>document.getElementById('labtrack').value;
@@ -106,4 +129,4 @@ async function labStatus(){let r=await fetch('/tracks/'+labId()+'/stems'),d=awai
 <ul id=watch-folders></ul>
 </section>
 <script src="/static/live-queue.js" defer></script><script src="/static/library.js" defer></script><script src="/static/workspace.js" defer></script>
-<script src="/static/decks.js" defer></script><script src="/static/performance.js" defer></script><script src="/static/audio-routing.js" defer></script>
+<script src="/static/decks.js" defer></script><script src="/static/performance.js" defer></script><script src="/static/audio-routing.js" defer></script><script src="/static/preparation.js" defer></script>

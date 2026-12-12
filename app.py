@@ -8,6 +8,7 @@ from creative import detect_phrase_starts, estimate_downbeat, selection_cost
 from recovery import rotate_snapshot
 from durable_jobs import DurableJobs
 from genre import classify
+from track_prep import read_preparation, suggest_markers, validate_preparation
 from track_rules import matches, valid_range
 from apple_library import favourite_song_ids, match_local_track
 
@@ -33,7 +34,7 @@ with db() as c:
  c.execute('CREATE TABLE IF NOT EXISTS playlists(name TEXT PRIMARY KEY,low REAL,high REAL)')
  c.execute('INSERT OR IGNORE INTO playlists(name,low,high) VALUES ("Dance",120,139)')
 with db() as c:
- for name,typ in [('musical_key','TEXT'),('energy','REAL'),('genre','TEXT'),('downbeat_index','INTEGER'),('phrase_starts','TEXT'),('audio_profile','TEXT'),('genre_source','TEXT')]:
+ for name,typ in [('musical_key','TEXT'),('energy','REAL'),('genre','TEXT'),('downbeat_index','INTEGER'),('phrase_starts','TEXT'),('audio_profile','TEXT'),('genre_source','TEXT'),('preparation','TEXT')]:
   if name not in [r[1] for r in c.execute('PRAGMA table_info(tracks)')]:c.execute(f'ALTER TABLE tracks ADD COLUMN {name} {typ}')
 with db() as c:
  columns = {row['name'] for row in c.execute('PRAGMA table_info(playlists)')}
@@ -1033,3 +1034,92 @@ def process_durable_jobs():
         except sqlite3.Error as error:
             print('Durable job queue:', error)
             time.sleep(2)
+
+
+class SavedLoop(BaseModel):
+    name: str
+    start: float
+    end: float
+
+
+class TrackPreparation(BaseModel):
+    markers: dict[str, float]
+    loops: list[SavedLoop]
+
+
+def preparation_track(ident):
+    with db() as c:
+        row = c.execute('SELECT * FROM tracks WHERE id=?', (ident,)).fetchone()
+    if row is None:
+        raise HTTPException(404, 'Track not found.')
+    return dict(row)
+
+
+def preparation_duration(path):
+    try:
+        result = subprocess.check_output(
+            ['ffprobe', '-v', 'error', '-show_entries', 'format=duration',
+             '-of', 'default=noprint_wrappers=1:nokey=1', str(path)], timeout=10)
+        duration = float(result)
+        return duration if math.isfinite(duration) and duration > 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+@app.get('/tracks/{ident}/preparation')
+def get_preparation(ident: str):
+    track = preparation_track(ident)
+    return {'track': {**track_summary(track), 'beats': track['beats'],
+                      'downbeat_index': track['downbeat_index']},
+            'preparation': read_preparation(track)}
+
+
+@app.put('/tracks/{ident}/preparation')
+def save_preparation(ident: str, data: TrackPreparation):
+    path = track_path(ident)
+    payload = data.model_dump()
+    try:
+        validate_preparation(payload['markers'], payload['loops'], preparation_duration(path))
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    with db() as c:
+        c.execute('UPDATE tracks SET preparation=? WHERE id=?', (json.dumps(payload), ident))
+    return get_preparation(ident)
+
+
+cue_analysis_slots = threading.BoundedSemaphore(2)
+
+
+@app.get('/tracks/{ident}/preparation/suggestions')
+def preparation_suggestions(ident: str):
+    import numpy as np
+    from creative import grid
+
+    track = preparation_track(ident)
+    path = track_path(ident)
+    duration = preparation_duration(path)
+    if duration is None or duration > 3600:
+        raise HTTPException(422, 'Suggestions require a readable track up to one hour long.')
+    if not cue_analysis_slots.acquire(blocking=False):
+        raise HTTPException(503, 'Cue analysis is busy. Try Suggest cues again shortly.')
+    try:
+        raw = subprocess.check_output(
+            ['ffmpeg', '-nostdin', '-v', 'error', '-i', str(path), '-vn', '-ac', '1',
+             '-ar', '1000', '-t', str(duration), '-f', 'f32le', '-'], timeout=45)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise HTTPException(503, 'Could not analyse audio for cue suggestions.') from error
+    finally:
+        cue_analysis_slots.release()
+    samples = np.frombuffer(raw, dtype='<f4')
+    full_windows = len(samples) // 500
+    windows = samples[:full_windows * 500].reshape(-1, 500)
+    energy = np.sqrt(np.mean(windows ** 2, axis=1)).tolist() if full_windows else []
+    transcript = MUSIC / (ident + '.lyrics.json')
+    vocal = None
+    try:
+        lines = json.loads(transcript.read_text(encoding='utf-8'))
+        vocal = next(float(word['start']) for line in lines for word in line.get('words', [])
+                     if word.get('start') is not None and word.get('word', '').strip())
+    except (OSError, ValueError, StopIteration, TypeError, KeyError):
+        pass
+    return {'markers': suggest_markers(duration, grid(track), phrase_grid(track), energy, vocal)}

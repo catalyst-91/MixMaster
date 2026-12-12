@@ -1,5 +1,6 @@
 """Offline transition planning. Beat grids are estimates, not verified downbeats."""
 import json,re,math
+from track_prep import mix_out_time, prepared_marker
 STOP=set('the and you your that this with from have are was for not but all can just like'.split())
 def tokens(s):return set(re.findall(r'[a-z]{3,}',s.lower()))-STOP
 def grid(track):
@@ -40,7 +41,13 @@ def plan(old,new,pos,duration,rate=1,quick=False,creative=True, *, outgoing_cue=
     limit=max(pos,duration-fade)
     candidates=[x/rate for x in a if pos<=x/rate<=limit]
     start=candidates[0] if candidates else min(limit,pos+beat)
-    cue=b[0] if b else 0
+    if not quick:
+        prepared = mix_out_time(old, pos, duration, rate, outgoing_cue)
+        if prepared is not None:
+            start = prepared
+    cue = prepared_marker(new, 'mix_in')
+    if cue is None:
+        cue = b[0] if b else 0
     shared=sorted(tokens(old.get('lyrics') or '')&tokens(new.get('lyrics') or '')) if creative else []
     technique='Beat-grid blend' if sync and a and b else 'Smooth crossfade'
     return dict(start=start,cue=cue,rate=incoming_rate,fade=min(fade,max(0,duration-start)),technique=technique,shared_words=shared)

@@ -8,6 +8,7 @@ from extras import LiveEffect, lyric_matches
 from paths import DATA
 from creative import plan, phrase_grid, aligned_wordplay, lyric_phrase_matches, transition_effect
 from remix import wordplay_cut
+from track_prep import mix_out_time
 import json
 from performance import transition
 RATE=44100
@@ -205,6 +206,10 @@ class Station:
                 offset=getattr(self,'cue',0)
                 points=[int(x/rate*RATE) for x in phrase_grid(old, offset=offset) if pos <= x/rate*RATE <= target]
                 if points:target=points[-1]
+                prepared = mix_out_time(old, pos / RATE, len(audio) / RATE, rate, offset)
+                if prepared is not None:
+                    target = int(prepared * RATE)
+                    fade_seconds = min(fade_seconds, max(0, (len(audio) - target) / RATE))
                 self.transition.update(start=target/RATE, fade=fade_seconds, outgoing_cue=offset + target * rate / RATE, outgoing_rate=rate)
                 while pos<target and not self.stop.is_set() and not self.queue_changed(selection):
                     if self.skip.is_set() and not requested and not (self.live_queue and self.live_queue.snapshot()[3]):
