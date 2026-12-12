@@ -59,11 +59,18 @@
     const actions = row.insertCell();
     actions.className = 'track-actions';
     action(actions, 'Play', () => play({...track, name:title(track.name)}));
+    action(actions, 'Play Next', () => document.dispatchEvent(new CustomEvent('queue-track', {
+      detail: {id: track.id, action: 'next'}
+    }))).disabled = track.status !== 'ready';
+
     const menu = document.createElement('details');
     const summary = document.createElement('summary');
     summary.textContent = 'Manage';
     menu.append(summary);
     actions.append(menu);
+    action(menu, 'Add to Live Queue', () => document.dispatchEvent(new CustomEvent('queue-track', {
+      detail: {id: track.id, action: 'append'}
+    }))).disabled = track.status !== 'ready';
     manage(track, 'Reanalyse', () => request('/reanalyze/' + encodeURIComponent(track.id), {method:'POST'}), menu);
     manage(track, 'Set genre', async path => {
       const value = prompt('Track genre', track.genre || '');

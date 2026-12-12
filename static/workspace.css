@@ -50,3 +50,11 @@ li{padding:7px 0;overflow-wrap:anywhere}#library{padding-left:20px}
 .track-table td[data-track-status=ready]{color:#8cdeba}
 .track-table td[data-track-status=error]{color:#ffb3a9}
 @media(max-width:680px){.library-toolbar input[type=search]{min-width:150px}.track-actions button{min-height:35px}}
+.queue-heading,.queue-actions{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.queue-heading{justify-content:space-between}.queue-heading h2{margin:0}
+.queue-columns{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.queue-columns h3{font-size:.9rem;color:var(--muted)}
+.queue-columns ol,.queue-columns ul{padding-inline-start:22px}
+.queue-actions button{font-size:.8rem;padding:5px 7px}
+#queue-transition{color:var(--blue)}
+@media(max-width:680px){.queue-columns{grid-template-columns:1fr}}
