@@ -50,6 +50,21 @@ class ApiTests(unittest.TestCase):
                     'bpm': 124 + index, 'beats': [0, .48], 'musical_key': 'C:maj',
                 }).status_code, 200)
                 self.assertEqual(client.get(f'/audio/{ident}').content, wav(sample))
+            pending = client.get('/station/queue').json()
+            added = client.put('/station/queue', json={
+                'revision': pending['revision'], 'action': 'append', 'track': ids[0],
+            })
+            self.assertEqual(added.status_code, 200, added.text)
+            queue = added.json()
+            moved = client.put('/station/queue', json={
+                'revision': queue['revision'], 'action': 'next', 'track': ids[1],
+            })
+            self.assertEqual(moved.status_code, 200, moved.text)
+            self.assertEqual([item['id'] for item in moved.json()['items']], list(reversed(ids)))
+            stale = client.put('/station/queue', json={
+                'revision': queue['revision'], 'action': 'remove', 'track': ids[0],
+            })
+            self.assertEqual(stale.status_code, 409)
             duplicate = client.post('/upload', files={'file': ('same.wav', wav(42))}).json()
             self.assertEqual(duplicate, {'id': ids[0], 'duplicate': True})
             self.assertEqual(client.get(f'/next/{ids[0]}').json()['track']['id'], ids[1])

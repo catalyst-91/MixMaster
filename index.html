@@ -48,6 +48,16 @@ async function upload(){for(let f of $('files').files){let d=new FormData();d.ap
 async function stationStart(){let r=await fetch('/station/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...selectionRules(),creative:$('creative').checked,profile:$('profile').value})});if(!r.ok)alert((await r.json()).detail);else $('listen-live').click()}
 setInterval(async()=>{let s=await(await fetch('/station/status')).json();document.dispatchEvent(new CustomEvent('station-state',{detail:s}));$('transitionInfo').textContent=s.transition? s.transition.technique+' | '+s.transition.fade.toFixed(1)+'s | Wordplay candidates: '+(s.transition.shared_words.join(', ')||'none'):'';$('stationState').textContent=s.error||((s.running?'ON AIR':'OFF AIR')+' | '+(s.current||'Preparing')+' → '+(s.next||'--'))},2000);
 </script>
+<section id=live-queue data-view=studio>
+<div class=queue-heading><h2>Live Queue</h2><label><input id=queue-autofill type=checkbox checked> Auto DJ refill</label></div>
+<p id=queue-message role=status></p>
+<p id=queue-transition></p>
+<div class=queue-columns>
+<div><h3>Play order</h3><ol id=queue-items></ol></div>
+<div><h3>Auto DJ suggestions</h3><ul id=queue-suggestions></ul></div>
+</div>
+<audio id=queue-preview controls hidden></audio>
+</section>
 <section hidden data-view=settings><h2>Maintenance</h2><a style="color:#21d9ed" href="/backup">Download library database backup</a><p>Audio files and local models must be backed up separately.</p></section><section hidden data-view=broadcast><h2>Broadcast & performance</h2><input id="channelName" value="workout"><button onclick="channelStart()">Save and start channel</button><button onclick="channelStart(true)">Resume saved channel</button><button onclick="channelStop()">Stop channel</button><audio id="channelAudio" controls></audio><div id="channelList"></div><h3>Live effects · main station</h3><div id="fxPads"></div><button onclick="fetch('/channels/main/record?enabled=true',{method:'POST'})">Record WAV</button><button onclick="fetch('/channels/main/record?enabled=false',{method:'POST'})">Finish recording</button><button onclick="showRecordings()">Show recordings</button><div id="recordings"></div><p>Drop files into the inbox folder for automatic import. Echo and reverb follow the playing tempo.</p></section><script>
 async function channelStart(resume=false){let n=encodeURIComponent(document.getElementById('channelName').value);let r=await fetch('/channels/'+n+(resume?'/resume':''),resume?{method:'POST'}:{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({...selectionRules(),profile:$('profile').value,creative:$('creative').checked})});if(!r.ok){alert(await r.text());return}let a=document.getElementById('channelAudio');a.src='/channels/'+n+'/listen';a.play()}
 function channelStop(){fetch('/channels/'+encodeURIComponent(document.getElementById('channelName').value)+'/stop',{method:'POST'})}
@@ -72,5 +82,5 @@ async function labStatus(){let r=await fetch('/tracks/'+labId()+'/stems'),d=awai
 <p id=watch-status role=status></p>
 <ul id=watch-folders></ul>
 </section>
-<script src="/static/library.js" defer></script><script src="/static/workspace.js" defer></script>
+<script src="/static/live-queue.js" defer></script><script src="/static/library.js" defer></script><script src="/static/workspace.js" defer></script>
 <script src="/static/decks.js" defer></script><script src="/static/performance.js" defer></script>

@@ -1,5 +1,6 @@
 """Server-side continuous PCM mixer; independent of browser playback."""
 import subprocess, threading, queue, time, shutil, tempfile
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pathlib, wave, uuid
 from creative_render import wave_bytes
@@ -94,6 +95,8 @@ class Station:
     def __init__(self,select):
         self.rules=None; self.select=select; self.lock=threading.Lock(); self.clients=[]; self.stop=threading.Event(); self.skip=threading.Event(); self.thread=None; self.current=None; self.error=''; self.low=1; self.high=300; self.creative=True; self.quick=False; self.profile='club'; self.next_name=None; self.transition=None; self.recent=[]
         self.decks = (None, None)
+        self.live_queue = None
+        self.next_track_id = None
     def update_decks(self, slot, playing, incoming=None):
         decks = [None, None]
         decks[slot] = playing
@@ -136,21 +139,58 @@ class Station:
                     except queue.Empty:pass
         self.deadline = max(self.deadline, time.monotonic() - BLOCK/RATE) + len(data)/RATE
         self.stop.wait(max(0, self.deadline-time.monotonic()))
+    def queue_selection(self):
+        return self.live_queue.selection() if self.live_queue else None
+
+    def queue_changed(self, selection):
+        return self.queue_selection() != selection
+
+
     def run(self):
         self.live_effect = None
+        decoder = ThreadPoolExecutor(max_workers=2, thread_name_prefix='mixmaster-decode')
         try:
-            self.cue=0; old=self.select(None,self); rate=1.; audio=decode(old['path'], timeout=300, disk_backed=True); self.deadline=time.monotonic(); pos=0; self.current=old['name']; self.recent=[old['id']]
+            self.cue = 0
+            while not self.stop.is_set():
+                selection = self.queue_selection()
+                old = self.select(None, self)
+                if old is None:
+                    self.stop.wait(.2)
+                    continue
+                audio = decode(old['path'], timeout=300, disk_backed=True)
+                if not self.live_queue or self.live_queue.commit_selection(old['id'], selection):
+                    break
+            if self.stop.is_set():
+                return
+            rate = 1.
+            self.deadline = time.monotonic()
+            pos = 0
+            self.current = old['name']
+            self.recent = [old['id']]
             self.mix_bpm = max(30, old['bpm'] * rate)
             slot = 0
             self.update_decks(slot, self.deck_track(old, 0, len(audio) / RATE, 'playing'))
             while not self.stop.is_set():
-                new=self.select(old,self); initial=plan(old,new,pos/RATE,len(audio)/RATE,rate,creative=self.creative,outgoing_cue=self.cue); nr=initial['rate']; cue=initial['cue']; self.transition=initial
+                selection = self.queue_selection()
+                new = self.select(old, self)
+                if new is None:
+                    self.next_name = self.next_track_id = None
+                    self.transition = None
+                    duration = self.cue + len(audio) * rate / RATE
+                    self.update_decks(slot, self.deck_track(
+                        old, self.cue + pos * rate / RATE, duration, 'playing' if pos < len(audio) else 'waiting'))
+                    if pos < len(audio):
+                        end = min(len(audio), pos + BLOCK)
+                        self.publish(audio[pos:end])
+                        pos = end
+                    else:
+                        self.stop.wait(.2)
+                    continue
+                initial=plan(old,new,pos/RATE,len(audio)/RATE,rate,creative=self.creative,outgoing_cue=self.cue); nr=initial['rate']; cue=initial['cue']; self.transition=initial
                 # Decode ahead in a worker so outgoing playback continues.
-                result=queue.Queue(1)
-                def prepare(track=new,tempo=nr,start=cue):
-                    try:result.put((decode(track['path'],tempo,start,timeout=300,disk_backed=True),None))
-                    except Exception as e:result.put((None,e))
-                threading.Thread(target=prepare,daemon=True).start(); self.next_name=new['name']; incoming=None
+                upcoming = decoder.submit(decode, new['path'], nr, cue, timeout=300, disk_backed=True)
+                self.next_name = new['name']
+                self.next_track_id = new['id']
                 queued = self.deck_track(new, cue, None, 'queued')
 
                 def show_playhead():
@@ -165,21 +205,32 @@ class Station:
                 offset=getattr(self,'cue',0)
                 points=[int(x/rate*RATE) for x in phrase_grid(old, offset=offset) if pos <= x/rate*RATE <= target]
                 if points:target=points[-1]
-                self.transition.update(start=target/RATE,fade=fade_seconds)
-                while pos<target and not self.stop.is_set():
-                    if self.skip.is_set() and not requested:
+                self.transition.update(start=target/RATE, fade=fade_seconds, outgoing_cue=offset + target * rate / RATE, outgoing_rate=rate)
+                while pos<target and not self.stop.is_set() and not self.queue_changed(selection):
+                    if self.skip.is_set() and not requested and not (self.live_queue and self.live_queue.snapshot()[3]):
                         self.skip.clear(); requested=True
                         decision=plan(old,new,pos/RATE,len(audio)/RATE,rate,self.quick,self.creative,
                                       outgoing_cue=offset)
-                        target=min(target,max(pos,int(decision['start']*RATE))); fade_seconds=decision['fade']; self.transition.update(decision,start=target/RATE)
+                        target=min(target,max(pos,int(decision['start']*RATE))); fade_seconds=decision['fade']; self.transition.update(decision, start=target/RATE, outgoing_cue=offset + target * rate / RATE)
                     end=min(target,pos+BLOCK); show_playhead(); self.publish(audio[pos:end]);pos=end
                 if self.stop.is_set():break
-                while result.empty() and pos<len(audio) and not self.stop.is_set():
+                while not upcoming.done() and pos<len(audio) and not self.stop.is_set() and not self.queue_changed(selection):
                     end=min(len(audio),pos+BLOCK);show_playhead();self.publish(audio[pos:end]);pos=end
-                while result.empty() and not self.stop.is_set():self.publish(np.zeros((BLOCK,2),np.float32))
+                while not upcoming.done() and not self.stop.is_set() and not self.queue_changed(selection):self.publish(np.zeros((BLOCK,2),np.float32))
                 if self.stop.is_set():break
-                incoming,err=result.get();
-                if err:raise err
+                if self.queue_changed(selection):
+                    upcoming.cancel()
+                    continue
+                try:
+                    incoming = upcoming.result()
+                except Exception as err:
+                    if self.live_queue and self.live_queue.commit_selection(new['id'], selection, drop_unavailable=True):
+                        self.error = f"Skipped {new['name']}: {err}"
+                        self.recent = (self.recent + [new['id']])[-10:]
+                        continue
+                    raise
+                if self.live_queue and not self.live_queue.commit_selection(new['id'], selection):
+                    continue
                 n=min(int(fade_seconds*RATE),len(audio)-pos,len(incoming))
                 outgoing, entry = audio[pos:pos+n], incoming[:n]
                 mixed, word = (None, None)
@@ -205,8 +256,9 @@ class Station:
                     old, cue + pos * rate / RATE, cue + len(audio) * rate / RATE, 'playing'))
         except Exception as e:self.error=str(e)
         finally:
+            decoder.shutdown(wait=False, cancel_futures=True)
             if getattr(self,"writer",None):self.writer.close();self.writer=None
-            self.current=None;self.next_name=None;self.decks=(None,None)
+            self.current=None;self.next_name=None;self.next_track_id=None;self.decks=(None,None)
     def stream(self, audio_format='mp3'):
         encoding = (['-c:a', 'flac', '-compression_level', '0', '-f', 'flac']
                     if audio_format == 'flac' else

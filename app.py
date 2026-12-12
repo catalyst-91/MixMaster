@@ -181,21 +181,117 @@ def home():return FileResponse(SOURCE/'index.html')
 
 from fastapi.responses import StreamingResponse
 from engine import Station
+from live_queue import LiveQueue
 import random
 
-def station_select(old,s):
- with db() as c: rows=[dict(r) for r in c.execute("SELECT * FROM tracks WHERE status='ready' AND bpm BETWEEN ? AND ?",(s.low,s.high))]
- if s.rules:
-  rows = [row for row in rows if matches(row, *s.rules)]
- if not rows:raise RuntimeError('No analysed tracks in station range')
- for row in rows:
-  row['path'] = str(track_path(row['id']))
- if not old:return random.choice(rows)
- pool=[r for r in rows if r['id']!=old['id']] or rows
- fresh=[r for r in pool if r['id'] not in s.recent]
- if fresh:pool=fresh
- return min(pool,key=lambda r:selection_cost(old,r,s.creative))
-station=Station(station_select)
+def station_candidates(target):
+ with db() as c:
+  rows = [dict(row) for row in c.execute("SELECT * FROM tracks WHERE status='ready' AND bpm > 0")]
+ return [row for row in rows if target.low <= row['bpm'] <= target.high
+         and (not target.rules or matches(row, *target.rules))]
+
+
+def station_select(old, target):
+ if target.live_queue:
+  revision, queued, autofill, _ = target.live_queue.snapshot()
+  if queued:
+   ident = queued[0]
+   with db() as c:
+    row = c.execute("SELECT * FROM tracks WHERE id=? AND status='ready' AND bpm > 0", (ident,)).fetchone()
+   if row:
+    path = track_path(ident)
+    if path.is_file():
+     return dict(row, path=str(path))
+   if target.live_queue.commit(ident, revision, drop_unavailable=True):
+    target.error = 'Skipped a queued track whose audio is unavailable.'
+   return None
+  if not autofill:
+   return None
+ rows = station_candidates(target)
+ available = []
+ for track in rows:
+  path = track_path(track['id'])
+  if path.is_file():
+   available.append(dict(track, path=str(path)))
+ if not available:
+  raise RuntimeError('No available analysed tracks in station range')
+ if not old:
+  return random.choice(available)
+ pool = [track for track in available if track['id'] != old['id']] or available
+ fresh = [track for track in pool if track['id'] not in target.recent]
+ return min(fresh or pool, key=lambda track: selection_cost(old, track, target.creative))
+
+
+station = Station(station_select)
+station.live_queue = LiveQueue()
+
+
+def track_summary(track):
+ return {key: track[key] for key in ('id', 'name', 'bpm', 'musical_key')}
+
+
+@app.get('/station/queue')
+def get_live_queue():
+ revision, queued, autofill, locked = station.live_queue.snapshot()
+ with db() as c:
+  ready = {row['id']: dict(row) for row in c.execute("SELECT * FROM tracks WHERE status='ready' AND bpm > 0")}
+ active = next((deck for deck in station.decks if deck and deck['state'] in ('playing', 'mixing')), None)
+ anchor = ready.get(queued[-1]) if queued else ready.get(active['id']) if active else None
+ blocked = set(queued) | set(station.recent)
+ if active:
+  blocked.add(active['id'])
+ suggestions = []
+ if autofill:
+  # Keep the cued automatic track visible while projecting later choices.
+  first = ready.get(station.next_track_id) if not queued else None
+  pool = [track for track in station_candidates(station) if track['id'] not in blocked]
+  if first and first['id'] not in blocked:
+   suggestions.append(first)
+   anchor = first
+   pool = [track for track in pool if track['id'] != first['id']]
+  for _ in range(min(4 - len(suggestions), len(pool))):
+   choice = min(pool, key=lambda track: selection_cost(anchor, track, station.creative)) if anchor else pool[0]
+   pool.remove(choice)
+   suggestions.append(choice)
+   anchor = choice
+ return {
+  'revision': revision, 'autofill': autofill, 'locked': locked, 'active': active,
+  'next_id': station.next_track_id, 'transition': station.transition, 'profile': station.profile,
+  'items': [track_summary(ready[ident]) if ident in ready else
+            {'id': ident, 'name': 'Unavailable track', 'bpm': None, 'musical_key': None}
+            for ident in queued],
+  'suggestions': [track_summary(track) for track in suggestions],
+ }
+
+
+class QueueChange(BaseModel):
+ revision: int
+ action: str
+ track: str | None = None
+ index: int | None = None
+ enabled: bool | None = None
+
+
+@app.put('/station/queue')
+def update_live_queue(change: QueueChange):
+ if change.action in ('append', 'next', 'lock'):
+  with db() as c:
+   playable = c.execute("SELECT 1 FROM tracks WHERE id=? AND status='ready' AND bpm > 0",
+                        (change.track,)).fetchone()
+  if not playable:
+   raise HTTPException(422, 'Choose an analysed track.')
+ if change.action == 'lock':
+  if station.next_track_id != change.track or not station.transition:
+   raise HTTPException(409, 'Wait for Auto DJ to cue this transition before locking it.')
+  if any(deck and deck['state'] == 'mixing' for deck in station.decks):
+   raise HTTPException(409, 'The transition is already in progress.')
+ try:
+  station.live_queue.update(change.revision, change.action, change.track, change.index, change.enabled)
+ except ValueError as error:
+  raise HTTPException(409, str(error)) from error
+ return get_live_queue()
+
+
 class StationSettings(TrackRules):
  creative: bool = True
  profile: str = 'club'
@@ -206,7 +302,12 @@ def station_start(v: StationSettings):
 @app.post('/station/stop')
 def station_stop():return channel_stop('main')
 @app.post('/station/skip')
-def station_skip(quick:bool=False):station.quick=quick;station.skip.set();return {'ok':True}
+def station_skip(quick: bool = False):
+ if station.live_queue.snapshot()[3]:
+  raise HTTPException(409, 'Unlock the next transition before skipping.')
+ station.quick = quick
+ station.skip.set()
+ return {'ok': True}
 @app.get('/station/status')
 def station_status():return {'transition':station.transition,'decks':station.decks,'current':station.current,'next':station.next_name,'error':station.error,'running':bool(station.thread and station.thread.is_alive())}
 @app.get('/station/listen')
