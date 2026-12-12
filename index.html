@@ -7,7 +7,7 @@
     <button data-page="prep">Prepare</button>
     <button data-page="creative">Creative Lab</button>
     <button data-page="broadcast">Broadcast</button>
-    <button data-page="settings">Settings</button>
+    <button data-page="requests">Requests</button><button data-page="settings">Settings</button>
   </nav>
 </header>
 <div class=decks><section class=deck><h2>Deck A</h2><div id=live-deck-0 class=live-deck hidden></div><p id=n0>Empty</p><audio id=a0 controls></audio></section><section class=deck><h2>Deck B</h2><div id=live-deck-1 class=live-deck hidden></div><p id=n1>Empty</p><audio id=a1 controls></audio></section></div><button id=mobile-performance type=button aria-pressed=false>Performance view</button><p id=performance-status role=status></p><section id=mixer><h2>Mixer</h2>
@@ -21,7 +21,7 @@
 <label class=library-import for=files>Audio files</label><input id=files type=file multiple accept="audio/*"><button onclick=upload()>Import</button>
 </div>
 <div class=library-scroll><table class=track-table>
-<thead><tr><th scope=col><button data-sort=name>Track</button></th><th scope=col><button data-sort=bpm>BPM</button></th><th scope=col><button data-sort=musical_key>Key</button></th><th scope=col><button data-sort=genre>Genre</button></th><th scope=col><button data-sort=status>Status</button></th><th scope=col>Decks</th><th scope=col>Actions</th></tr></thead>
+<thead><tr><th scope=col><button data-sort=name>Track</button></th><th scope=col><button data-sort=artist>Artist</button></th><th scope=col><button data-sort=remix>Remix</button></th><th scope=col><button data-sort=bpm>BPM</button></th><th scope=col><button data-sort=musical_key>Key</button></th><th scope=col><button data-sort=genre>Genre</button></th><th scope=col><button data-sort=status>Status</button></th><th scope=col>Decks</th><th scope=col>Actions</th></tr></thead>
 <tbody id=library></tbody>
 </table></div></section><script>
 const ruleFields = {genre:'rule-genre',musical_key:'rule-key',min_energy:'rule-energy',lyric:'rule-lyric'};
@@ -51,9 +51,9 @@ async function upload(){for(let f of $('files').files){let d=new FormData();d.ap
 <section id=live-station data-view=studio><h2>Live station</h2><select id="profile"><option>club</option><option>background</option><option>workout</option><option>festival</option></select><button onclick="stationStart()">Start station</button><button id=stop-live onclick="fetch('/station/stop',{method:'POST'})">Stop</button><button onclick="fetch('/station/skip',{method:'POST'})">Smart skip</button><button onclick="fetch('/station/skip?quick=true',{method:'POST'})">Quick mix</button><button id=listen-live>Listen live</button><label>Stream quality <select id=stream-quality><option value=mp3>High quality MP3 · 320 kbps</option><option value=flac>Lossless FLAC</option></select></label><audio id="radio" controls></audio><div class=mixer-controls>
 <label>Station master trim <input id=station-master-gain type=range min=-24 max=12 step=.5 value=0><output id=station-master-value>0 dB</output></label>
 <label><input id=station-limiter type=checkbox checked> Station limiter</label>
-</div><div id=station-meter></div><p id=station-limiter-status></p><p id="stationState"></p><p id="transitionInfo" style="color:#21d9ed"></p></section><script>
+</div><div id=station-meter></div><p id=station-limiter-status></p><p id="stationState"></p><p id=station-recovery role=status></p><p id="transitionInfo" style="color:#21d9ed"></p></section><script>
 async function stationStart(){let r=await fetch('/station/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...selectionRules(),creative:$('creative').checked,profile:$('profile').value})});if(!r.ok)alert((await r.json()).detail);else $('listen-live').click()}
-setInterval(async()=>{let s=await(await fetch('/station/status')).json();document.dispatchEvent(new CustomEvent('station-state',{detail:s}));$('transitionInfo').textContent=s.transition? s.transition.technique+' | '+s.transition.fade.toFixed(1)+'s | Wordplay candidates: '+(s.transition.shared_words.join(', ')||'none'):'';$('stationState').textContent=s.error||((s.running?'ON AIR':'OFF AIR')+' | '+(s.current||'Preparing')+' → '+(s.next||'--'))},2000);
+setInterval(async()=>{let s=await(await fetch('/station/status')).json();document.dispatchEvent(new CustomEvent('station-state',{detail:s}));$('station-recovery').textContent=s.recovery||'';$('transitionInfo').textContent=s.transition? s.transition.technique+' | '+s.transition.fade.toFixed(1)+'s | Wordplay candidates: '+(s.transition.shared_words.join(', ')||'none'):'';$('stationState').textContent=s.error||((s.running?'ON AIR':'OFF AIR')+' | '+(s.current||'Preparing')+' → '+(s.next||'--'))},2000);
 </script>
 <section data-view=studio id=headphone-monitoring>
 <h2>Headphone cue</h2>
@@ -134,5 +134,16 @@ async function labStatus(){let r=await fetch('/tracks/'+labId()+'/stems'),d=awai
 <p id=watch-status role=status></p>
 <ul id=watch-folders></ul>
 </section>
+<section hidden data-view=requests><h2>Guest requests</h2>
+<button id=guest-toggle type=button>Enable guest requests</button>
+<p id=guest-link></p><p id=guest-status role=status></p><ul id=guest-inbox></ul>
+</section>
+<section hidden data-view=settings><h2>MIDI controller</h2>
+<button id=midi-connect type=button>Connect MIDI</button>
+<label>Controller <select id=midi-device></select></label>
+<label>Control <select id=midi-action></select></label>
+<button id=midi-learn type=button>MIDI Learn</button><button id=midi-clear type=button>Clear mapping</button>
+<p id=midi-status role=status></p><ul id=midi-mappings></ul></section>
+<script src="/static/requests.js" defer></script><script src="/static/midi.js" defer></script>
 <script src="/static/live-queue.js" defer></script><script src="/static/library.js" defer></script><script src="/static/workspace.js" defer></script>
 <script src="/static/levels.js" defer></script><script src="/static/decks.js" defer></script><script src="/static/performance.js" defer></script><script src="/static/audio-routing.js" defer></script><script src="/static/preparation.js" defer></script>

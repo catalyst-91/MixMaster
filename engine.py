@@ -103,6 +103,8 @@ class Station:
         self.peak_limiter = PeakLimiter(RATE)
         self.clip_until = (0., 0.)
         self.audio_levels = {}
+        self.failed_tracks = {}
+        self.recovery_notice = ''
     def update_decks(self, slot, playing, incoming=None):
         decks = [None, None]
         decks[slot] = playing
@@ -163,6 +165,16 @@ class Station:
         return self.queue_selection() != selection
 
 
+    def track_available(self, ident):
+        return self.failed_tracks.get(ident, 0) <= time.monotonic()
+
+    def skip_bad_track(self, track, selection):
+        self.failed_tracks[track['id']] = time.monotonic() + 60
+        self.recovery_notice = f"Skipped {track['name']}: audio could not be decoded."
+        if self.live_queue:
+            self.live_queue.commit_selection(track['id'], selection, drop_unavailable=True)
+
+
     def run(self):
         self.live_effect = None
         self.peak_limiter = PeakLimiter(RATE)
@@ -176,7 +188,11 @@ class Station:
                 if old is None:
                     self.stop.wait(.2)
                     continue
-                audio = decode(old['path'], timeout=300, disk_backed=True)
+                try:
+                    audio = decode(old['path'], timeout=30, disk_backed=True)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    self.skip_bad_track(old, selection)
+                    continue
                 if not self.live_queue or self.live_queue.commit_selection(old['id'], selection):
                     break
             if self.stop.is_set():
@@ -207,7 +223,7 @@ class Station:
                     continue
                 initial=plan(old,new,pos/RATE,len(audio)/RATE,rate,creative=self.creative,outgoing_cue=self.cue); nr=initial['rate']; cue=initial['cue']; self.transition=initial
                 # Decode ahead in a worker so outgoing playback continues.
-                upcoming = decoder.submit(decode, new['path'], nr, cue, timeout=300, disk_backed=True)
+                upcoming = decoder.submit(decode, new['path'], nr, cue, timeout=30, disk_backed=True)
                 self.next_name = new['name']
                 self.next_track_id = new['id']
                 queued = self.deck_track(new, cue, None, 'queued')
@@ -235,6 +251,8 @@ class Station:
                         decision=plan(old,new,pos/RATE,len(audio)/RATE,rate,self.quick,self.creative,
                                       outgoing_cue=offset)
                         target=min(target,max(pos,int(decision['start']*RATE))); fade_seconds=decision['fade']; self.transition.update(decision, start=target/RATE, outgoing_cue=offset + target * rate / RATE)
+                    if upcoming.done() and upcoming.exception() is not None:
+                        break
                     end=min(target,pos+BLOCK); show_playhead(); self.publish(audio[pos:end]);pos=end
                 if self.stop.is_set():break
                 while not upcoming.done() and pos<len(audio) and not self.stop.is_set() and not self.queue_changed(selection):
@@ -246,12 +264,9 @@ class Station:
                     continue
                 try:
                     incoming = upcoming.result()
-                except Exception as err:
-                    if self.live_queue and self.live_queue.commit_selection(new['id'], selection, drop_unavailable=True):
-                        self.error = f"Skipped {new['name']}: {err}"
-                        self.recent = (self.recent + [new['id']])[-10:]
-                        continue
-                    raise
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    self.skip_bad_track(new, selection)
+                    continue
                 if self.live_queue and not self.live_queue.commit_selection(new['id'], selection):
                     continue
                 n=min(int(fade_seconds*RATE),len(audio)-pos,len(incoming))

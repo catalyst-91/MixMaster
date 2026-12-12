@@ -8,6 +8,7 @@ from creative import detect_phrase_starts, estimate_downbeat, selection_cost
 from recovery import rotate_snapshot
 from durable_jobs import DurableJobs
 from genre import classify
+from track_metadata import from_filename, match_request, read_metadata
 from track_prep import read_preparation, suggest_markers, validate_preparation
 from track_rules import matches, valid_range
 from apple_library import favourite_song_ids, match_local_track
@@ -34,7 +35,7 @@ with db() as c:
  c.execute('CREATE TABLE IF NOT EXISTS playlists(name TEXT PRIMARY KEY,low REAL,high REAL)')
  c.execute('INSERT OR IGNORE INTO playlists(name,low,high) VALUES ("Dance",120,139)')
 with db() as c:
- for name,typ in [('musical_key','TEXT'),('energy','REAL'),('genre','TEXT'),('downbeat_index','INTEGER'),('phrase_starts','TEXT'),('audio_profile','TEXT'),('genre_source','TEXT'),('preparation','TEXT')]:
+ for name,typ in [('musical_key','TEXT'),('energy','REAL'),('genre','TEXT'),('downbeat_index','INTEGER'),('phrase_starts','TEXT'),('audio_profile','TEXT'),('genre_source','TEXT'),('preparation','TEXT'),('title','TEXT'),('artist','TEXT'),('remix','TEXT'),('metadata_manual','INTEGER')]:
   if name not in [r[1] for r in c.execute('PRAGMA table_info(tracks)')]:c.execute(f'ALTER TABLE tracks ADD COLUMN {name} {typ}')
 with db() as c:
  columns = {row['name'] for row in c.execute('PRAGMA table_info(playlists)')}
@@ -56,7 +57,18 @@ def embedded_genre(path):
   return None
 
 
+def populate_metadata(ident, path, name):
+ metadata = read_metadata(path, name)
+ with db() as c:
+  c.execute('UPDATE tracks SET title=?,artist=?,remix=? WHERE id=? AND COALESCE(metadata_manual,0)=0',
+            (metadata['title'], metadata['artist'], metadata['remix'], ident))
+
+
 def analyze(i, p):
+ with db() as c:
+  metadata_row = c.execute('SELECT name,title FROM tracks WHERE id=?', (i,)).fetchone()
+ if metadata_row and metadata_row['title'] is None:
+  populate_metadata(i, p, metadata_row['name'])
  downbeat, phrases, profile, source = None, [], None, None
  try:
   import librosa
@@ -116,7 +128,7 @@ def upload(file: UploadFile):
  return {'id': i}
 @app.get('/tracks')
 def tracks():
- with db() as c:return [dict(r) for r in c.execute('SELECT id,name,bpm,beats,status,lyrics,musical_key,energy,genre,downbeat_index,phrase_starts FROM tracks')]
+ with db() as c:return [dict(r) for r in c.execute('SELECT id,name,bpm,beats,status,lyrics,musical_key,energy,genre,downbeat_index,phrase_starts,title,artist,remix FROM tracks')]
 @app.get('/audio/{i}')
 def audio(i:str):
  with db() as c:r=c.execute('SELECT path FROM tracks WHERE id=?',(i,)).fetchone()
@@ -201,10 +213,10 @@ def station_select(old, target):
     row = c.execute("SELECT * FROM tracks WHERE id=? AND status='ready' AND bpm > 0", (ident,)).fetchone()
    if row:
     path = track_path(ident)
-    if path.is_file():
+    if path.is_file() and target.track_available(ident):
      return dict(row, path=str(path))
    if target.live_queue.commit(ident, revision, drop_unavailable=True):
-    target.error = 'Skipped a queued track whose audio is unavailable.'
+    target.recovery_notice = 'Skipped a queued track whose audio is unavailable.'
    return None
   if not autofill:
    return None
@@ -212,10 +224,12 @@ def station_select(old, target):
  available = []
  for track in rows:
   path = track_path(track['id'])
-  if path.is_file():
+  if path.is_file() and target.track_available(track['id']):
    available.append(dict(track, path=str(path)))
  if not available:
-  raise RuntimeError('No available analysed tracks in station range')
+  target.error = 'Waiting for available analysed tracks in the station range.'
+  return None
+ target.error = ''
  if not old:
   return random.choice(available)
  pool = [track for track in available if track['id'] != old['id']] or available
@@ -341,7 +355,8 @@ def save_station_audio(settings: StationAudioSettings):
 def station_status():
  return {'transition': station.transition, 'decks': station.decks, 'current': station.current,
          'next': station.next_name, 'error': station.error,
-         'running': bool(station.thread and station.thread.is_alive()), 'levels': station.audio_levels}
+         'running': bool(station.thread and station.thread.is_alive()), 'levels': station.audio_levels,
+         'recovery': station.recovery_notice}
 @app.get('/station/listen')
 def station_listen(quality: str = 'mp3'):
  return station_audio(station, quality)
@@ -719,6 +734,7 @@ def start_watch():
  threading.Thread(target=scheduled_backup,daemon=True).start()
  threading.Thread(target=backfill_legacy_hashes,daemon=True).start()
  threading.Thread(target=watch,daemon=True).start()
+ threading.Thread(target=backfill_metadata,daemon=True).start()
  def analyse_queue():
   with db() as c:
    c.execute("UPDATE tracks SET status='queued' WHERE status='analysing'")
@@ -1154,3 +1170,185 @@ def preparation_suggestions(ident: str):
     except (OSError, ValueError, StopIteration, TypeError, KeyError):
         pass
     return {'markers': suggest_markers(duration, grid(track), phrase_grid(track), energy, vocal)}
+
+
+class TrackMetadata(BaseModel):
+    title: str
+    artist: str = ''
+    remix: str = ''
+
+
+@app.put('/tracks/{ident}/metadata')
+def edit_metadata(ident: str, data: TrackMetadata):
+    values = [value.strip() for value in (data.title, data.artist, data.remix)]
+    if not values[0] or any(len(value) > 250 for value in values):
+        raise HTTPException(422, 'Enter a title and keep fields under 250 characters.')
+    with db() as c:
+        updated = c.execute('UPDATE tracks SET title=?,artist=?,remix=?,metadata_manual=1 WHERE id=?',
+                            (*values, ident))
+        if not updated.rowcount:
+            raise HTTPException(404, 'Track not found.')
+    return {'ok': True}
+
+
+def backfill_metadata():
+    with db() as c:
+        pending = c.execute('SELECT id,name FROM tracks WHERE title IS NULL').fetchall()
+    for row in pending:
+        populate_metadata(row['id'], track_path(row['id']), row['name'])
+
+
+class GuestConfig(BaseModel):
+    enabled: bool
+
+
+@app.get('/guest-settings')
+def guest_settings():
+    with db() as c:
+        row = c.execute('SELECT code FROM guest_config WHERE id=1').fetchone()
+    return {'code': row['code'] if row else '', 'url': guest_listener_url}
+
+
+@app.put('/guest-settings')
+def change_guest_settings(data: GuestConfig):
+    if data.enabled:
+        start_guest_listener()
+    with db() as c:
+        if data.enabled:
+            c.execute('INSERT OR IGNORE INTO guest_config VALUES (1, ?)', (secrets.token_urlsafe(9),))
+        else:
+            c.execute('DELETE FROM guest_config WHERE id=1')
+    if not data.enabled:
+        stop_guest_listener()
+    return guest_settings()
+
+
+@app.get('/request')
+def guest_page():
+    return FileResponse(SOURCE / 'guest.html', headers={'Cache-Control':'no-store'})
+
+
+class GuestRequest(BaseModel):
+    code: str
+    query: str
+
+
+@app.post('/guest-request')
+def submit_guest_request(data: GuestRequest):
+    with guest_attempt_lock:
+        now = time.monotonic()
+        while guest_attempts and guest_attempts[0] < now - 60:
+            guest_attempts.popleft()
+        if len(guest_attempts) >= 45:
+            raise HTTPException(429, 'Requests are busy. Try again in a minute.')
+        guest_attempts.append(now)
+    code = guest_settings()['code']
+    if not code or len(data.code) > 32 or not secrets.compare_digest(data.code.encode(), code.encode()):
+        raise HTTPException(403, 'The request code is incorrect or requests are closed.')
+    query = data.query.strip()
+    if not 3 <= len(query) <= 120:
+        raise HTTPException(422, 'Enter a track title, artist or remix (3–120 characters).')
+    now = time.time()
+    with db() as c:
+        if c.execute('SELECT COUNT(*) FROM guest_requests WHERE submitted>?', (now - 60,)).fetchone()[0] >= 20:
+            raise HTTPException(429, 'Requests are busy. Try again in a minute.')
+        rows = c.execute("SELECT id,name,title,artist,remix FROM tracks WHERE status='ready' AND bpm>0").fetchall()
+    found = match_request(query, map(dict, rows))
+    if not found:
+        raise HTTPException(404, 'No close match in the DJ’s library.')
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        if c.execute("SELECT COUNT(*) FROM guest_requests WHERE status='pending'").fetchone()[0] >= 100:
+            raise HTTPException(429, 'The DJ’s request inbox is full.')
+        if c.execute("SELECT 1 FROM guest_requests WHERE query=? COLLATE NOCASE AND status='pending'", (query,)).fetchone():
+            return {'accepted': True}
+        c.execute("INSERT INTO guest_requests VALUES (?,?,?,'pending',?)",
+                  (uuid.uuid4().hex, query, json.dumps(found), now))
+    return {'accepted': True}
+
+
+@app.get('/guest-requests')
+def guest_inbox():
+    with db() as c:
+        rows = c.execute("SELECT * FROM guest_requests WHERE status='pending' ORDER BY submitted").fetchall()
+    return [{**dict(row), 'candidates':json.loads(row['candidates'])} for row in rows]
+
+
+class GuestDecision(BaseModel):
+    track: str | None = None
+
+
+@app.put('/guest-requests/{ident}')
+def resolve_guest_request(ident: str, decision: GuestDecision):
+    with db() as c:
+        c.execute('BEGIN IMMEDIATE')
+        row = c.execute("SELECT * FROM guest_requests WHERE id=? AND status='pending'", (ident,)).fetchone()
+        if row is None:
+            raise HTTPException(404, 'Request was already reviewed.')
+        if decision.track:
+            allowed = {track['id'] for track in json.loads(row['candidates'])}
+            if decision.track not in allowed or not c.execute(
+                "SELECT 1 FROM tracks WHERE id=? AND status='ready'", (decision.track,)).fetchone():
+                raise HTTPException(422, 'This track is no longer available.')
+            try:
+                station.live_queue.update(station.live_queue.snapshot()[0], 'append', decision.track)
+            except ValueError as error:
+                raise HTTPException(409, str(error)) from error
+        c.execute('UPDATE guest_requests SET status=? WHERE id=?',
+                  ('queued' if decision.track else 'dismissed', ident))
+    return {'ok': True}
+
+
+
+# The guest-only listener has no station, library or admin routes.
+from collections import deque
+import socket
+import uvicorn
+
+guest_http = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+guest_http.add_api_route('/request', guest_page, methods=['GET'])
+guest_http.add_api_route('/guest-request', submit_guest_request, methods=['POST'])
+guest_listener_guard = threading.Lock()
+guest_listener_server = None
+guest_listener_url = ''
+guest_attempts = deque()
+guest_attempt_lock = threading.Lock()
+
+
+def start_guest_listener():
+    global guest_listener_server, guest_listener_url
+    with guest_listener_guard:
+        if guest_listener_server and not guest_listener_server.should_exit:
+            return
+        listener = socket.socket()
+        try:
+            listener.bind(('0.0.0.0', 0))
+            listener.listen(128)
+        except OSError as error:
+            listener.close()
+            raise HTTPException(503, 'Could not open a LAN port for requests.') from error
+        port = listener.getsockname()[1]
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect(('192.0.2.1', 9))
+                address = probe.getsockname()[0]
+        except OSError:
+            address = socket.gethostname()
+        server = uvicorn.Server(uvicorn.Config(guest_http, log_level='warning', proxy_headers=False))
+        guest_listener_server = server
+        guest_listener_url = f'http://{address}:{port}/request'
+        threading.Thread(target=server.run, kwargs={'sockets':[listener]}, daemon=True).start()
+
+
+def stop_guest_listener():
+    global guest_listener_server, guest_listener_url
+    with guest_listener_guard:
+        if guest_listener_server:
+            guest_listener_server.should_exit = True
+        guest_listener_server = None
+        guest_listener_url = ''
+
+
+@app.on_event('shutdown')
+def shut_guest_requests():
+    stop_guest_listener()

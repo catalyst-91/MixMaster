@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Request a track · MixMaster</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;background:#0d1521;color:#f2f7ff}
+main{max-width:38rem;margin:10vh auto;padding:1rem 1.5rem}
+form{display:grid;gap:12px}label{display:grid;gap:5px}input,button{font:inherit;padding:12px;border:1px solid #56708b;border-radius:6px}button{background:#c6f1ff;color:#071824}
+</style>
+<main><h1>Request a track</h1><p>Send a track request to the DJ for review.</p>
+<form id=request-form><label>Request code<input id=code required maxlength=32 autocomplete=off></label>
+<label>Track title, artist or remix<input id=query required minlength=3 maxlength=120></label>
+<button>Send request</button></form><p role=status id=result></p></main>
+<script>
+const form=document.getElementById('request-form'),code=document.getElementById('code'),query=document.getElementById('query'),result=document.getElementById('result');
+form.onsubmit=async event=>{
+  event.preventDefault();
+  const button=form.querySelector('button');
+  button.disabled=true;
+  try{
+    const response=await fetch('/guest-request',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:code.value.trim(),query:query.value.trim()})});
+    const data=await response.json();
+    if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:'Could not submit your request.');
+    result.textContent='Request sent to the DJ.';query.value='';
+  }catch(error){result.textContent=error.message;}
+  finally{button.disabled=false;}
+};
+</script></html>

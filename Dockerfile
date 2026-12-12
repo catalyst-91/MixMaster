@@ -3,7 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -r
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY *.py index.html ./
+COPY *.py index.html guest.html ./
 COPY static ./static
 RUN mkdir /data && chown mixmaster /data
 USER mixmaster

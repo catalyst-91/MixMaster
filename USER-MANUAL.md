@@ -69,3 +69,12 @@ Transcription and arrangement renders are written to a persistent queue. Interru
 The backup command also archives externally linked recordings. If a linked file cannot be read, the command reports it and leaves the destination unwritten. The archive contains a copy of the database that points to the archived files. Extract the archive into a fresh MixMaster data directory before launching.
 
 To enable release polling, set `MIXMASTER_UPDATE_MANIFEST` to the direct HTTPS manifest URL and `MIXMASTER_UPDATE_PUBLIC_KEY` to a trusted PEM public key. The manifest is signed with an adjacent `.sig` file and lists each platform artifact by OS and architecture with its filename, byte size and SHA-256 digest. Verified packages are staged under the data directory’s `updates` folder for manual installation.
+
+
+## Guest requests, track metadata and MIDI
+
+Open **Requests** and choose **Enable guest requests**. Share the LAN link and event code with guests connected to the same network. The listener serves only the request form and its submission endpoint. Requests go into the inbox with possible local matches. Select the correct track and choose **Add to Live Queue**. Close guest requests to stop the LAN listener.
+
+The track library reads embedded tags with FFprobe and fills missing title, artist and remix fields from the filename. **Manage → Edit track info** lets you correct those values. Existing tracks are filled in during startup.
+
+In **Settings → MIDI controller**, connect a controller, select an action, press **MIDI Learn**, then move or press the control. Mappings are stored in this browser per controller profile. Browser MIDI access and hardware support are required.
