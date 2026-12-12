@@ -309,8 +309,39 @@ def station_skip(quick: bool = False):
  station.quick = quick
  station.skip.set()
  return {'ok': True}
+class StationAudioSettings(BaseModel):
+ gain_db: float = 0.
+ limiter: bool = True
+
+
+with db() as c:
+ saved_audio = c.execute('SELECT gain_db,limiter FROM station_audio_settings WHERE id=1').fetchone()
+ if saved_audio:
+  station.audio_settings = (saved_audio['gain_db'], bool(saved_audio['limiter']))
+
+
+@app.get('/station/audio-settings')
+def station_audio_settings():
+ gain, limiter = station.audio_settings
+ return {'gain_db': gain, 'limiter': limiter}
+
+
+@app.put('/station/audio-settings')
+def save_station_audio(settings: StationAudioSettings):
+ if not -24 <= settings.gain_db <= 12:
+  raise HTTPException(422, 'Station master gain must be between −24 and +12 dB.')
+ with db() as c:
+  c.execute('INSERT OR REPLACE INTO station_audio_settings VALUES (1,?,?)',
+            (settings.gain_db, settings.limiter))
+ station.audio_settings = (settings.gain_db, settings.limiter)
+ return station_audio_settings()
+
+
 @app.get('/station/status')
-def station_status():return {'transition':station.transition,'decks':station.decks,'current':station.current,'next':station.next_name,'error':station.error,'running':bool(station.thread and station.thread.is_alive())}
+def station_status():
+ return {'transition': station.transition, 'decks': station.decks, 'current': station.current,
+         'next': station.next_name, 'error': station.error,
+         'running': bool(station.thread and station.thread.is_alive()), 'levels': station.audio_levels}
 @app.get('/station/listen')
 def station_listen(quality: str = 'mp3'):
  return station_audio(station, quality)

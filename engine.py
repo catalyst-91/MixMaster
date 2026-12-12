@@ -9,6 +9,7 @@ from paths import DATA
 from creative import plan, phrase_grid, aligned_wordplay, lyric_phrase_matches, transition_effect
 from remix import wordplay_cut
 from track_prep import mix_out_time
+from signal_levels import PeakLimiter, gain_from_db, stereo_peak
 import json
 from performance import transition
 RATE=44100
@@ -98,6 +99,10 @@ class Station:
         self.decks = (None, None)
         self.live_queue = None
         self.next_track_id = None
+        self.audio_settings = (0., True)
+        self.peak_limiter = PeakLimiter(RATE)
+        self.clip_until = (0., 0.)
+        self.audio_levels = {}
     def update_decks(self, slot, playing, incoming=None):
         decks = [None, None]
         decks[slot] = playing
@@ -115,7 +120,6 @@ class Station:
         if self.thread and self.thread.is_alive(): return
         self.stop.clear(); self.skip.clear(); self.thread=threading.Thread(target=self.run,daemon=True); self.thread.start()
     def publish(self,data):
-        self.meter=float(np.sqrt(np.mean(data**2))) if len(data) else 0
         kind=getattr(self,'effect','none')
         if kind == 'none':
             self.live_effect = None
@@ -125,6 +129,18 @@ class Station:
             if processor is None or (processor.kind, processor.bpm) != (kind, bpm):
                 processor = self.live_effect = LiveEffect(kind, RATE, bpm)
             data = processor.process(data)
+        gain_db, limit_enabled = self.audio_settings
+        if gain_db:
+            data = data * gain_from_db(gain_db)
+        source_peak = stereo_peak(data)
+        now = time.monotonic()
+        self.clip_until = tuple(now + 3 if peak >= 1 else until
+                                for peak, until in zip(source_peak, self.clip_until))
+        data = self.peak_limiter.process(data, float(max(source_peak)), limit_enabled)
+        self.audio_levels = {'peaks': stereo_peak(data).tolist(),
+                             'clipped': [now < until for until in self.clip_until],
+                             'limit_db': self.peak_limiter.reduction_db}
+        self.meter = float(np.sqrt(np.mean(data**2))) if len(data) else 0.
         raw=np.clip(data*32767,-32768,32767).astype('<i2').tobytes()
         if getattr(self,'recording',False):
             if not getattr(self,'writer',None):
@@ -149,6 +165,8 @@ class Station:
 
     def run(self):
         self.live_effect = None
+        self.peak_limiter = PeakLimiter(RATE)
+        self.clip_until = (0., 0.)
         decoder = ThreadPoolExecutor(max_workers=2, thread_name_prefix='mixmaster-decode')
         try:
             self.cue = 0
@@ -264,6 +282,8 @@ class Station:
             decoder.shutdown(wait=False, cancel_futures=True)
             if getattr(self,"writer",None):self.writer.close();self.writer=None
             self.current=None;self.next_name=None;self.next_track_id=None;self.decks=(None,None)
+            self.audio_levels = {}
+            self.meter = 0.
     def stream(self, audio_format='mp3'):
         encoding = (['-c:a', 'flac', '-compression_level', '0', '-f', 'flac']
                     if audio_format == 'flac' else
