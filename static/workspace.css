@@ -32,3 +32,21 @@ li{padding:7px 0;overflow-wrap:anywhere}#library{padding-left:20px}
 .performance-only > section:not(#mixer):not(#sample-pads):not(#live-station){display:none}
 @media(max-width:680px){.decks{grid-template-columns:1fr}.app-header{padding:12px 0}button{min-height:40px}}
 @media(prefers-reduced-motion:reduce){.live-deck .platter{animation:none!important}}
+.library-heading,.library-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.library-heading{justify-content:space-between}.library-heading h2{margin:0}.library-heading span{color:var(--muted);font-variant-numeric:tabular-nums}
+.library-toolbar{margin:16px 0}.library-toolbar input[type=search]{flex:1;min-width:190px}
+.library-scroll{overflow-x:auto;border:1px solid var(--border);border-radius:8px}
+.track-table{width:100%;border-collapse:collapse;text-align:left;min-width:650px;font-variant-numeric:tabular-nums}
+.track-table th,.track-table td{padding:9px 10px;border-bottom:1px solid var(--border)}
+.track-table th{background:#1c2634;font-size:.8rem;white-space:nowrap;color:var(--muted)}
+.track-table th button{background:transparent;margin:0;padding:2px 4px;border-color:transparent;color:inherit}
+.track-table th[aria-sort=ascending] button::after{content:' ↑'}
+.track-table th[aria-sort=descending] button::after{content:' ↓'}
+.track-table tr:last-child td{border-bottom:0}.track-table tbody tr:hover{background:#1c2533}
+.track-name{min-width:190px;overflow-wrap:anywhere;font-weight:600}
+.track-actions{white-space:nowrap}.track-actions button{font-size:.8rem;padding:5px 7px}
+.track-actions details{display:inline-block;vertical-align:middle}.track-actions summary{cursor:pointer;color:var(--muted);font-size:.8rem}
+.track-actions details[open] button{display:block}
+.track-table td[data-track-status=ready]{color:#8cdeba}
+.track-table td[data-track-status=error]{color:#ffb3a9}
+@media(max-width:680px){.library-toolbar input[type=search]{min-width:150px}.track-actions button{min-height:35px}}
