@@ -112,8 +112,9 @@ class Station:
         self.decks = tuple(decks)
 
     @staticmethod
-    def deck_track(track, position, duration, state):
-        return {'id': track['id'], 'name': track['name'], 'bpm': track['bpm'],
+    def deck_track(track, position, duration, state, rate=1.):
+        return {'id': track['id'], 'name': track.get('title') or track['name'], 'bpm': track['bpm'],
+                'artist': track.get('artist'), 'remix': track.get('remix'), 'rate': rate,
                 'key': track.get('musical_key'), 'position': position,
                 'duration': duration, 'state': state}
 
@@ -213,7 +214,7 @@ class Station:
                     self.transition = None
                     duration = self.cue + len(audio) * rate / RATE
                     self.update_decks(slot, self.deck_track(
-                        old, self.cue + pos * rate / RATE, duration, 'playing' if pos < len(audio) else 'waiting'))
+                        old, self.cue + pos * rate / RATE, duration, 'playing' if pos < len(audio) else 'waiting', rate))
                     if pos < len(audio):
                         end = min(len(audio), pos + BLOCK)
                         self.publish(audio[pos:end])
@@ -226,12 +227,12 @@ class Station:
                 upcoming = decoder.submit(decode, new['path'], nr, cue, timeout=30, disk_backed=True)
                 self.next_name = new['name']
                 self.next_track_id = new['id']
-                queued = self.deck_track(new, cue, None, 'queued')
+                queued = self.deck_track(new, cue, None, 'queued', nr)
 
                 def show_playhead():
                     duration = self.cue + len(audio) * rate / RATE
                     self.update_decks(slot, self.deck_track(
-                        old, self.cue + pos * rate / RATE, duration, 'playing'), queued)
+                        old, self.cue + pos * rate / RATE, duration, 'playing', rate), queued)
 
                 show_playhead()
                 fade_seconds=initial['fade'] if initial['technique']=='Beat-grid blend' else {'background':12,'workout':5,'club':8,'festival':4}.get(self.profile,8)
@@ -284,14 +285,14 @@ class Station:
                     if self.stop.is_set():break
                     self.update_decks(slot, self.deck_track(
                         old, offset + min(pos + j, len(audio)) * rate / RATE,
-                        offset + len(audio) * rate / RATE, 'mixing'), self.deck_track(
-                        new, cue + min(j, n) * nr / RATE, cue + len(incoming) * nr / RATE, 'mixing'))
+                        offset + len(audio) * rate / RATE, 'mixing', rate), self.deck_track(
+                        new, cue + min(j, n) * nr / RATE, cue + len(incoming) * nr / RATE, 'mixing', nr))
                     self.publish(mixed[j:j+BLOCK])
                 old,audio,rate,pos=new,incoming,nr,n;self.current=old['name'];self.error='';self.cue=cue;self.recent=(self.recent+[old['id']])[-10:]
                 self.mix_bpm = max(30, old['bpm'] * rate)
                 slot = 1 - slot
                 self.update_decks(slot, self.deck_track(
-                    old, cue + pos * rate / RATE, cue + len(audio) * rate / RATE, 'playing'))
+                    old, cue + pos * rate / RATE, cue + len(audio) * rate / RATE, 'playing', rate))
         except Exception as e:self.error=str(e)
         finally:
             decoder.shutdown(wait=False, cancel_futures=True)
