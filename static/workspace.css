@@ -354,3 +354,36 @@ button:disabled{opacity:.46}
 .wave-strip + .wave-strip{border-top:1px solid #41464b}
 .wave-strip canvas,#manual-waves .deck-waveform{height:clamp(42px,4.4vw,68px)}
 .wave-strip span{top:5px;background:#1d2227;border-radius:1px;font:650 .74rem ui-monospace,monospace;text-transform:uppercase}
+
+.live-automix{border:1px solid #3d444a;background:#1e2124;padding:7px;margin-bottom:8px}
+.live-indicators{display:flex;gap:5px;flex-wrap:wrap}
+.live-indicators output{padding:2px 6px;border:1px solid #44494c;color:#bbc1c3;font:650 .69rem ui-monospace,monospace;text-transform:uppercase}
+.live-indicators output.lit{color:#baf0c6;border-color:#548660;background:#253d2d}
+.live-automix dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 8px;margin:6px 0;font-size:.82rem}
+.live-automix dt{color:var(--muted)}
+.live-automix dd{margin:0;overflow-wrap:anywhere}
+.live-automix p{margin:4px 0;color:var(--blue);font-size:.78rem}
+.live-automix p:empty{display:none}
+.automix-actions{display:flex;gap:3px;flex-wrap:wrap}
+.automix-actions button{margin:0}
+#automix-editor{border-top:1px solid #3d444a;margin-top:7px;padding-top:5px}
+#automix-editor summary{cursor:pointer;font-size:.82rem}
+#automix-edit{display:flex;gap:3px;flex-wrap:wrap;align-items:end;margin-top:5px}
+#automix-edit label{display:grid;gap:2px;font-size:.76rem}
+#automix-edit input{width:84px;margin:0}
+.drop-ready{outline:2px dashed var(--blue);outline-offset:-3px;background-color:#293f45!important}
+.track-table .track-in-deck td:first-child{box-shadow:inset 3px 0 var(--blue)}
+.track-table .track-in-queue td:first-child{color:#e8cb8f}
+.track-match{font-size:.82rem;white-space:nowrap;color:#b8c9ce}
+.track-placement{display:block;color:#a5c9cf;font-weight:500}
+.sampler-bank-picker{display:flex;gap:3px;flex-wrap:wrap;align-items:center;margin-bottom:5px}
+.sampler-bank-picker select{max-width:100%;margin:0}
+.sampler-bank-picker button{font-size:.76rem;margin:0}
+.sampler-settings{font-size:.77rem;background:#22272d;border:1px solid #3d444a;padding:3px}
+.sampler-settings summary{cursor:pointer}
+.sampler-settings label{display:grid;margin:4px 0}
+.sampler-settings select,.sampler-settings input{width:100%;margin:0}
+#sampler-status{font-size:.8rem;color:var(--blue);margin-bottom:0}
+
+.track-drag-grip{display:inline-block;margin-right:5px;color:#a0acb6;cursor:grab;user-select:none}
+.track-drag-grip:active{cursor:grabbing}

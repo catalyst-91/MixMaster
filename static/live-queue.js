@@ -27,6 +27,7 @@
 
   function render(data) {
     state = data;
+    document.dispatchEvent(new CustomEvent('queue-state', {detail:data}));
     autofill.checked = data.autofill;
     const plan = data.transition;
     planned.textContent = plan ? [
@@ -115,7 +116,7 @@
     const plannedTrack = id === state.next_id ? state.transition : null;
     const params = new URLSearchParams({
       position:Math.max(track.position, plannedTrack?.outgoing_cue || 0),
-      duration:track.duration, profile:state.profile, rate:state.transition?.outgoing_rate || 1
+      duration:track.duration, profile:state.profile, rate:track.rate || 1, creative:state.creative
     });
     message.textContent = 'Preparing transition preview…';
     try {
@@ -148,6 +149,7 @@
   $('radio').addEventListener('play', () => player.pause());
   autofill.addEventListener('change', () => change('autofill', undefined, {enabled:autofill.checked}));
   document.addEventListener('queue-track', event => change(event.detail.action, event.detail.id));
+  window.mixmasterQueue = {change, refresh:loadQueue};
   loadQueue();
   setInterval(loadQueue, 2500);
 })();

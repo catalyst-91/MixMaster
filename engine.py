@@ -68,11 +68,13 @@ def mix_transition(outgoing, incoming, old, new, profile, creative):
     return (mixed + wet * (processed - mixed)).astype(np.float32), kind
 
 
-def preview_transition(old, new, position, duration, rate, profile, creative):
+def preview_transition(old, new, position, duration, rate, profile, creative, *, override=None):
     """Render a short preview using the station's planner and transition DSP."""
     decision = plan(old, new, position, duration, rate, creative=creative)
     start, fade = decision['start'], min(decision['fade'], 12)
     cue, incoming_rate = decision['cue'], decision['rate']
+    if override:
+        start, fade, cue, incoming_rate = override
     lead = min(start, 2)
     outgoing = decode(old['path'], rate, (start - lead) * rate,
                       duration=lead + fade, timeout=30)
@@ -84,7 +86,7 @@ def preview_transition(old, new, position, duration, rate, profile, creative):
     outgoing_tail = outgoing[lead_frames:lead_frames + frames]
     incoming_head = incoming[:frames]
     mixed = None
-    if creative:
+    if creative and not override:
         mixed, _ = timed_transition(old, new, outgoing_tail, incoming_head,
                                     0, rate, start, cue, incoming_rate)
     if mixed is None:
@@ -105,6 +107,11 @@ class Station:
         self.audio_levels = {}
         self.failed_tracks = {}
         self.recovery_notice = ''
+        self.transition_hold = threading.Event()
+        self.mix_now = threading.Event()
+        self.transition_edit = None
+        self.samples = {}
+        self.sample_lock = threading.Lock()
     def update_decks(self, slot, playing, incoming=None):
         decks = [None, None]
         decks[slot] = playing
@@ -132,6 +139,7 @@ class Station:
             if processor is None or (processor.kind, processor.bpm) != (kind, bpm):
                 processor = self.live_effect = LiveEffect(kind, RATE, bpm)
             data = processor.process(data)
+        data = self.overlay_samples(data)
         gain_db, limit_enabled = self.audio_settings
         if gain_db:
             data = data * gain_from_db(gain_db)
@@ -159,6 +167,27 @@ class Station:
                     except queue.Empty:pass
         self.deadline = max(self.deadline, time.monotonic() - BLOCK/RATE) + len(data)/RATE
         self.stop.wait(max(0, self.deadline-time.monotonic()))
+    def overlay_samples(self, data):
+        with self.sample_lock:
+            if not self.samples or not len(data):
+                return data
+            output = data.copy()
+            for token, (pcm, offset, volume, loop, expires) in list(self.samples.items()):
+                if time.monotonic() >= expires:
+                    del self.samples[token]
+                    continue
+                frames = len(output) if loop else min(len(output), len(pcm) - offset)
+                indices = (np.arange(frames) + offset) % len(pcm)
+                output[:frames] += pcm[indices] * volume
+                if loop or offset + frames < len(pcm):
+                    self.samples[token] = (pcm, (offset + frames) % len(pcm), volume, loop, expires)
+                else:
+                    del self.samples[token]
+            return output
+
+    def transition_changed(self, selection, edit):
+        return self.queue_changed(selection) or self.transition_edit is not edit
+
     def queue_selection(self):
         return self.live_queue.selection() if self.live_queue else None
 
@@ -209,6 +238,7 @@ class Station:
             while not self.stop.is_set():
                 selection = self.queue_selection()
                 new = self.select(old, self)
+                edit = self.transition_edit
                 if new is None:
                     self.next_name = self.next_track_id = None
                     self.transition = None
@@ -220,9 +250,13 @@ class Station:
                         self.publish(audio[pos:end])
                         pos = end
                     else:
-                        self.stop.wait(.2)
+                        self.publish(np.zeros((BLOCK, 2), np.float32))
                     continue
                 initial=plan(old,new,pos/RATE,len(audio)/RATE,rate,creative=self.creative,outgoing_cue=self.cue); nr=initial['rate']; cue=initial['cue']; self.transition=initial
+                adjusted = edit and edit[:2] == (old['id'], new['id'])
+                if adjusted:
+                    cue = edit[2]
+                    initial.update(cue=cue, technique='Custom blend')
                 # Decode ahead in a worker so outgoing playback continues.
                 upcoming = decoder.submit(decode, new['path'], nr, cue, timeout=30, disk_backed=True)
                 self.next_name = new['name']
@@ -245,8 +279,17 @@ class Station:
                 if prepared is not None:
                     target = int(prepared * RATE)
                     fade_seconds = min(fade_seconds, max(0, (len(audio) - target) / RATE))
+                if adjusted:
+                    fade_seconds = edit[3]
+                    target = min(target, max(pos, len(audio) - int(fade_seconds * RATE)))
                 self.transition.update(start=target/RATE, fade=fade_seconds, outgoing_cue=offset + target * rate / RATE, outgoing_rate=rate)
-                while pos<target and not self.stop.is_set() and not self.queue_changed(selection):
+                while pos<target and not self.stop.is_set() and not self.transition_changed(selection, edit):
+                    if self.mix_now.is_set():
+                        self.mix_now.clear()
+                        requested = True
+                        target = pos
+                        self.transition.update(start=pos/RATE, outgoing_cue=offset + pos * rate / RATE)
+                        break
                     if self.skip.is_set() and not requested and not (self.live_queue and self.live_queue.snapshot()[3]):
                         self.skip.clear(); requested=True
                         decision=plan(old,new,pos/RATE,len(audio)/RATE,rate,self.quick,self.creative,
@@ -255,12 +298,17 @@ class Station:
                     if upcoming.done() and upcoming.exception() is not None:
                         break
                     end=min(target,pos+BLOCK); show_playhead(); self.publish(audio[pos:end]);pos=end
+                while self.transition_hold.is_set() and not self.stop.is_set() and not self.transition_changed(selection, edit):
+                    end = min(len(audio), pos + BLOCK)
+                    show_playhead()
+                    self.publish(audio[pos:end] if end > pos else np.zeros((BLOCK, 2), np.float32))
+                    pos = end
                 if self.stop.is_set():break
-                while not upcoming.done() and pos<len(audio) and not self.stop.is_set() and not self.queue_changed(selection):
+                while not upcoming.done() and pos<len(audio) and not self.stop.is_set() and not self.transition_changed(selection, edit):
                     end=min(len(audio),pos+BLOCK);show_playhead();self.publish(audio[pos:end]);pos=end
-                while not upcoming.done() and not self.stop.is_set() and not self.queue_changed(selection):self.publish(np.zeros((BLOCK,2),np.float32))
+                while not upcoming.done() and not self.stop.is_set() and not self.transition_changed(selection, edit):self.publish(np.zeros((BLOCK,2),np.float32))
                 if self.stop.is_set():break
-                if self.queue_changed(selection):
+                if self.transition_changed(selection, edit):
                     upcoming.cancel()
                     continue
                 try:
@@ -268,12 +316,21 @@ class Station:
                 except (OSError, ValueError, subprocess.SubprocessError):
                     self.skip_bad_track(new, selection)
                     continue
-                if self.live_queue and not self.live_queue.commit_selection(new['id'], selection):
-                    continue
+                if self.live_queue:
+                    with self.live_queue.guard:
+                        if self.transition_hold.is_set() or self.transition_changed(selection, edit):
+                            continue
+                        if not self.live_queue.commit_selection(new['id'], selection):
+                            continue
+                        self.transition_edit = None
+                        self.mix_now.clear()
+                        self.update_decks(slot, self.deck_track(
+                            old, offset + pos * rate / RATE, offset + len(audio) * rate / RATE, 'mixing', rate),
+                            self.deck_track(new, cue, None, 'mixing', nr))
                 n=min(int(fade_seconds*RATE),len(audio)-pos,len(incoming))
                 outgoing, entry = audio[pos:pos+n], incoming[:n]
                 mixed, word = (None, None)
-                if self.creative and not requested and n:
+                if self.creative and not adjusted and not requested and n:
                     mixed, word = timed_transition(old, new, outgoing, entry, offset, rate,
                                                    pos/RATE, cue, nr)
                 if mixed is None:
@@ -299,6 +356,11 @@ class Station:
             if getattr(self,"writer",None):self.writer.close();self.writer=None
             self.current=None;self.next_name=None;self.next_track_id=None;self.decks=(None,None)
             self.audio_levels = {}
+            self.transition = self.transition_edit = None
+            self.transition_hold.clear()
+            self.mix_now.clear()
+            with self.sample_lock:
+                self.samples.clear()
             self.meter = 0.
     def stream(self, audio_format='mp3'):
         encoding = (['-c:a', 'flac', '-compression_level', '0', '-f', 'flac']

@@ -1,6 +1,7 @@
 import sqlite3, pathlib, uuid, shutil, json, re, os, math, subprocess
 from contextlib import closing, contextmanager
-from fastapi import FastAPI, UploadFile, BackgroundTasks, HTTPException
+from fastapi import FastAPI, UploadFile, BackgroundTasks, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel
 from paths import DATA as ROOT, SOURCE
@@ -275,6 +276,7 @@ def get_live_queue():
  return {
   'revision': revision, 'autofill': autofill, 'locked': locked, 'active': active,
   'next_id': station.next_track_id, 'transition': station.transition, 'profile': station.profile,
+  'creative': station.creative,
   'items': [track_summary(ready[ident]) if ident in ready else
             {'id': ident, 'name': 'Unavailable track', 'bpm': None, 'musical_key': None}
             for ident in queued],
@@ -304,7 +306,10 @@ def update_live_queue(change: QueueChange):
   if any(deck and deck['state'] == 'mixing' for deck in station.decks):
    raise HTTPException(409, 'The transition is already in progress.')
  try:
-  station.live_queue.update(change.revision, change.action, change.track, change.index, change.enabled)
+  with station.live_queue.guard:
+   station.live_queue.update(change.revision, change.action, change.track, change.index, change.enabled)
+   if change.action == 'unlock':
+    station.transition_edit = None
  except ValueError as error:
   raise HTTPException(409, str(error)) from error
  return get_live_queue()
@@ -339,9 +344,112 @@ def station_stop():return channel_stop('main')
 def station_skip(quick: bool = False):
  if station.live_queue.snapshot()[3]:
   raise HTTPException(409, 'Unlock the next transition before skipping.')
- station.quick = quick
- station.skip.set()
+ with station.live_queue.guard:
+  station.quick = quick
+  station.transition_hold.clear()
+  station.skip.set()
  return {'ok': True}
+class TransitionEdit(BaseModel):
+ revision: int
+ outgoing: str
+ incoming: str
+ cue: float
+ fade: float
+
+
+def station_is_running():
+ return bool(station.thread and station.thread.is_alive() and not station.stop.is_set())
+
+
+@app.put('/station/transition/hold')
+def hold_station_transition(enabled: bool):
+ if not station_is_running():
+  raise HTTPException(409, 'Start Main Radio first.')
+ with station.live_queue.guard:
+  if enabled:
+   station.transition_hold.set()
+  else:
+   station.transition_hold.clear()
+ return {'held': enabled}
+
+
+@app.post('/station/transition/mix-now')
+def mix_station_transition_now():
+ with station.live_queue.guard:
+  if (not station_is_running() or not station.next_track_id
+      or any(deck and deck['state'] == 'mixing' for deck in station.decks)):
+   raise HTTPException(409, 'Wait for AutoMix to cue the next track.')
+  station.transition_hold.clear()
+  station.mix_now.set()
+ return {'ok': True}
+
+
+@app.put('/station/transition')
+def apply_station_transition(edit: TransitionEdit):
+ if not (0 <= edit.cue <= 86400 and .25 <= edit.fade <= 12):
+  raise HTTPException(422, 'Choose a valid cue and a fade from 0.25 to 12 seconds.')
+ duration = preparation_duration(track_path(edit.incoming))
+ if duration is None or edit.cue >= duration:
+  raise HTTPException(422, 'Choose a cue within the incoming track.')
+ with station.live_queue.guard:
+  playing = next((deck for deck in station.decks if deck and deck['state'] == 'playing'), None)
+  if (not playing or playing['id'] != edit.outgoing or station.next_track_id != edit.incoming
+      or not station.transition):
+   raise HTTPException(409, 'The queued transition changed. Preview the new plan and try again.')
+  try:
+   station.live_queue.update(edit.revision, 'lock', edit.incoming)
+  except ValueError as error:
+   raise HTTPException(409, str(error)) from error
+  station.transition_edit = (edit.outgoing, edit.incoming, edit.cue, edit.fade)
+ return get_live_queue()
+
+
+@app.put('/station/samples/{token}')
+async def start_station_sample(token: str, request: Request, volume: float = .65, loop: bool = False):
+ import tempfile
+ if not re.fullmatch(r'[0-9a-f-]{36}', token) or not 0 <= volume <= 1:
+  raise HTTPException(422, 'Invalid sample controls.')
+ if not station_is_running():
+  raise HTTPException(409, 'Start Main Radio before triggering an on-air sample.')
+ thread = station.thread
+ if not sample_decode_slots.acquire(blocking=False):
+  raise HTTPException(429, 'The sampler is busy. Try again.')
+ try:
+  with tempfile.TemporaryDirectory() as directory:
+   path = pathlib.Path(directory) / 'sample'
+   size = 0
+   with path.open('wb') as sample:
+    async for chunk in request.stream():
+     size += len(chunk)
+     if size > 8 * 1024 * 1024:
+      raise HTTPException(413, 'On-air samples must be under 8 MiB.')
+     sample.write(chunk)
+   try:
+    pcm = await run_in_threadpool(decode, path, duration=61, timeout=12)
+   except (OSError, ValueError, subprocess.SubprocessError) as error:
+    raise HTTPException(422, 'Unable to decode this sample.') from error
+   if len(pcm) > 60 * RATE:
+    raise HTTPException(422, 'On-air samples must be 60 seconds or shorter.')
+ finally:
+  sample_decode_slots.release()
+ if not len(pcm):
+  raise HTTPException(422, 'The sample has no audio.')
+ with station.sample_lock:
+  if not station_is_running() or station.thread is not thread:
+   raise HTTPException(409, 'Main Radio stopped while loading the sample.')
+  if len(station.samples) >= 8 and token not in station.samples:
+   raise HTTPException(409, 'All eight on-air sampler voices are in use.')
+  station.samples[token] = (pcm, 0, volume, loop, time.monotonic() + 900)
+ return {'duration': len(pcm) / RATE}
+
+
+@app.delete('/station/samples/{token}')
+def stop_station_sample(token: str):
+ with station.sample_lock:
+  station.samples.pop(token, None)
+ return {'ok': True}
+
+
 class StationAudioSettings(BaseModel):
  gain_db: float = 0.
  limiter: bool = True
@@ -375,7 +483,7 @@ def station_status():
  return {'transition': station.transition, 'decks': station.decks, 'current': station.current,
          'next': station.next_name, 'error': station.error,
          'running': bool(station.thread and station.thread.is_alive()), 'levels': station.audio_levels,
-         'recovery': station.recovery_notice}
+         'recovery': station.recovery_notice, 'held': station.transition_hold.is_set()}
 @app.get('/station/listen')
 def station_listen(quality: str = 'mp3'):
  return station_audio(station, quality)
@@ -453,7 +561,7 @@ def backup():
 
 from extras import digest, lyric_matches
 import threading, time
-from fastapi import Request
+sample_decode_slots = threading.BoundedSemaphore(2)
 from fastapi.responses import JSONResponse
 import os, secrets
 TOKEN=os.environ.get('MIXMASTER_TOKEN','')
@@ -917,7 +1025,9 @@ def suggested_cues(i:str):
 
 @app.get('/tracks/{i}/transition-preview/{incoming}')
 def transition_preview(i: str, incoming: str, position: float, duration: float,
-                       rate: float = 1, profile: str = 'club', creative: bool = True):
+                       rate: float = 1, profile: str = 'club', creative: bool = True,
+                       cue: float | None = None, fade: float | None = None,
+                       incoming_rate: float = 1):
     if not (0 <= position < duration and math.isfinite(duration) and .5 <= rate <= 2):
         raise HTTPException(422, 'Invalid deck timing')
     if profile not in ('club', 'background', 'workout', 'festival'):
@@ -933,9 +1043,15 @@ def transition_preview(i: str, incoming: str, position: float, duration: float,
         if not bpm or not math.isfinite(bpm) or bpm <= 0:
             raise HTTPException(409, 'Analyse both tracks before previewing')
         track['path'] = track_path(track['id'])
+    override = None
+    if cue is not None or fade is not None:
+        if (cue is None or fade is None or not 0 <= cue <= 86400
+                or not .25 <= fade <= 12 or not .5 <= incoming_rate <= 2):
+            raise HTTPException(422, 'Invalid transition settings')
+        override = (position / rate, fade, cue, incoming_rate)
     try:
         wav = preview_transition(old, new, position / rate, duration / rate,
-                                 rate, profile, creative)
+                                 rate, profile, creative, override=override)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
     except (OSError, subprocess.SubprocessError) as error:

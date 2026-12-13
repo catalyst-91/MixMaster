@@ -30,6 +30,19 @@
 <div class=automix-deck><button id=automix-start type=button aria-describedby=automix-status><span aria-hidden=true>▶</span> AutoMix</button>
 <p id=automix-status role=status></p></div>
 <div id=radio-mixer hidden>
+<div class=live-automix>
+<div class=live-indicators><output id=automix-air>Off air</output><output id=automix-monitor>Local monitor off</output></div>
+<dl><dt>Playing</dt><dd id=automix-playing>—</dd><dt>Next</dt><dd id=automix-next>—</dd><dt>Transition</dt><dd id=automix-clock>—</dd></dl>
+<div class=automix-actions><button type=button id=automix-hold disabled>Hold</button><button type=button id=automix-now disabled>Mix Now</button><button type=button id=automix-choose>Choose Next</button></div>
+<p id=automix-live-message role=status></p>
+<details id=automix-editor><summary>Transition preview</summary>
+<form id=automix-edit>
+<label>Incoming cue (s) <input id=automix-cue type=number min=0 max=86400 step=.001 required></label>
+<label>Fade (s) <input id=automix-fade type=number min=.25 max=12 step=.01 required></label>
+<button type=submit id=automix-audition disabled>Preview in headphones</button>
+<button type=submit id=automix-lock disabled>Apply and lock</button>
+<button type=button id=automix-unlock hidden>Unlock</button>
+</form></details></div>
 <label>Radio master</label>
 <div class=radio-meter><span>L</span><progress aria-label="Radio left peak" id=console-left max=1 value=0></progress></div>
 <div class=radio-meter><span>R</span><progress aria-label="Radio right peak" id=console-right max=1 value=0></progress></div>
@@ -65,12 +78,14 @@
 <label class=library-import for=files>Audio files</label><input id=files aria-label="Audio files" type=file multiple accept="audio/*"><button onclick=upload()>Import</button>
 </div>
 <div class=library-scroll><table class=track-table>
-<thead><tr><th scope=col><button data-sort=name>Track</button></th><th scope=col><button data-sort=artist>Artist</button></th><th scope=col><button data-sort=remix>Remix</button></th><th scope=col><button data-sort=bpm>BPM</button></th><th scope=col><button data-sort=musical_key>Key</button></th><th scope=col><button data-sort=genre>Genre</button></th><th scope=col><button data-sort=status>Status</button></th><th scope=col>Decks</th><th scope=col>Actions</th></tr></thead>
+<thead><tr><th scope=col><button data-sort=name>Track</button></th><th scope=col><button data-sort=artist>Artist</button></th><th scope=col><button data-sort=remix>Remix</button></th><th scope=col><button data-sort=bpm>BPM</button></th><th scope=col><button data-sort=musical_key>Key</button></th><th scope=col><button data-sort=genre>Genre</button></th><th scope=col><button data-sort=status>Status</button></th><th scope=col>Match</th><th scope=col>Decks</th><th scope=col>Actions</th></tr></thead>
 <tbody id=library></tbody>
 </table></div><p id=library-status role=status></p></section>
 <aside class=performance-sidebar aria-label="Sampler and live queue">
 <section id=sample-pads><div class=dock-heading><h2>Sampler</h2><button id=sample-stop type=button disabled>Stop all</button></div>
-<div id=sample-bank></div><p class=sampler-output>Local monitor</p></section>
+<div class=sampler-bank-picker><label for=sample-bank-select>Bank</label><select id=sample-bank-select></select>
+<button type=button id=sample-bank-add>New</button><button type=button id=sample-bank-rename>Rename</button></div>
+<div id=sample-bank></div><p id=sampler-status role=status></p></section>
 </aside></div><script>
 const ruleFields = {genre:'rule-genre',musical_key:'rule-key',min_energy:'rule-energy',lyric:'rule-lyric'};
 function selectionRules() {
@@ -192,3 +207,4 @@ async function labStatus(){let r=await fetch('/tracks/'+labId()+'/stems'),d=awai
 <script src="/static/requests.js" defer></script><script src="/static/midi.js" defer></script>
 <script src="/static/live-queue.js" defer></script><script src="/static/library.js" defer></script><script src="/static/workspace.js" defer></script><script src="/static/waveforms.js" defer></script><script src="/static/radio-console.js" defer></script>
 <script src="/static/levels.js" defer></script><script src="/static/decks.js" defer></script><script src="/static/performance.js" defer></script><script src="/static/audio-routing.js" defer></script><script src="/static/preparation.js" defer></script>
+<script src="/static/automix.js" defer></script><script src="/static/sampler.js" defer></script>

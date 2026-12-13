@@ -7,6 +7,85 @@
   let direction = 1;
   const collections = [...document.querySelectorAll('[data-library-filter]')];
   let rendered = '';
+  let queue;
+  let tracksById = new Map();
+  const dragType = 'application/x-mixmaster-track';
+  const pitches = 'C C# D D# E F F# G G# A A# B'.split(' ');
+
+  function wheel(key) {
+    const [note, mode] = (key || '').split(':');
+    const pitch = pitches.indexOf(note);
+    return pitch < 0 || !['maj','min'].includes(mode) ? null :
+      {position:((pitch + (mode === 'min' ? 3 : 0)) * 7) % 12, mode};
+  }
+
+  function compatibility(track, reference) {
+    if (!reference || track.id === reference.id) return '—';
+    const parts = [];
+    if (reference.bpm > 0 && track.bpm > 0) {
+      const delta = track.bpm - reference.bpm;
+      parts.push((delta > 0 ? '+' : '') + delta.toFixed(1) + ' BPM');
+    }
+    const current = wheel(reference.musical_key || reference.key);
+    const candidate = wheel(track.musical_key);
+    if (current && candidate) {
+      const distance = Math.abs(current.position - candidate.position);
+      parts.push(distance === 0 ? (current.mode === candidate.mode ? 'Same key' : 'Relative key') :
+        (distance === 1 || distance === 11) && current.mode === candidate.mode ? 'Adjacent key' : 'Key change');
+    }
+    return parts.join(' · ') || '—';
+  }
+
+  function loadDeck(track, index) {
+    if (busy) return;
+    a[index].pause();
+    active = index;
+    load(index, {...track, name:title(track.name)});
+    a[index].volume = 1;
+    msg('Loaded on Deck ' + (index ? 'B' : 'A'));
+    updateHighlights();
+  }
+
+  function updateHighlights() {
+    const isRadio = window.mixmasterConsole?.isRadio();
+    const reference = isRadio ? queue?.active : loaded[active];
+    const queued = new Set(queue?.items.map(item => item.id));
+    for (const row of list.rows) {
+      if (!row.dataset.id) continue;
+      const track = tracksById.get(row.dataset.id);
+      if (!track) continue;
+      const inDeck = loaded.flatMap((item,i) => item?.id === track.id ? [i ? 'B' : 'A'] : []);
+      const isQueued = Boolean(queued.has(track.id) || queue?.next_id === track.id);
+      const playing = isRadio && queue?.active?.id === track.id;
+      row.classList.toggle('track-in-deck', inDeck.length > 0 || playing);
+      row.classList.toggle('track-in-queue', isQueued);
+      row.querySelector('.track-match').textContent = compatibility(track, reference);
+      row.querySelector('.track-placement').textContent =
+        [playing ? 'On air' : inDeck.join(' / '), isQueued ? 'Queued' : ''].filter(Boolean).join(' · ');
+    }
+  }
+
+  function dropTarget(element, onDrop) {
+    element.addEventListener('dragover', event => {
+      if (!event.dataTransfer.types.includes(dragType)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      element.classList.add('drop-ready');
+    });
+    element.addEventListener('dragleave', event => {
+      if (!element.contains(event.relatedTarget)) element.classList.remove('drop-ready');
+    });
+    element.addEventListener('drop', event => {
+      element.classList.remove('drop-ready');
+      if (!event.dataTransfer.types.includes(dragType)) return;
+      event.preventDefault();
+      const track = rows.find(item => item.id === event.dataTransfer.getData(dragType));
+      if (track) onDrop(track);
+    });
+  }
+  a.forEach((deck, index) => dropTarget(deck.closest('.deck'), track => loadDeck(track, index)));
+  dropTarget($('live-queue'), track => window.mixmasterQueue.change('append', track.id));
+  dropTarget($('automix-choose'), track => window.mixmasterQueue.change('next', track.id));
   const ordering = new Intl.Collator(undefined, {numeric:true, sensitivity:'base'});
   const labels = {ready:'Ready', queued:'Queued', analysing:'Analysing', review:'Needs review', error:'Error'};
   function title(value) {
@@ -38,9 +117,25 @@
   }
   function rowFor(track) {
     const row = document.createElement('tr');
+    row.dataset.id = track.id;
+    row.draggable = true;
+    row.addEventListener('dragstart', event => {
+      event.dataTransfer.setData(dragType, track.id);
+      event.dataTransfer.effectAllowed = 'copy';
+    });
     const name = cell(row, track.title || title(track.name));
     name.className = 'track-name';
     name.title = title(track.name);
+    const grip = document.createElement('span');
+    grip.className = 'track-drag-grip';
+    grip.draggable = true;
+    grip.textContent = '⠿';
+    grip.title = 'Drag to a deck or the Live Queue';
+    grip.setAttribute('aria-hidden', 'true');
+    name.prepend(grip);
+    const placement = document.createElement('small');
+    placement.className = 'track-placement';
+    name.append(placement);
     cell(row, track.artist || '—');
     cell(row, track.remix || '—');
     cell(row, Number.isFinite(track.bpm) ? track.bpm.toFixed(1) : '—').className = 'track-bpm';
@@ -48,17 +143,11 @@
     cell(row, track.genre || '—');
     const state = cell(row, labels[track.status] || track.status);
     state.dataset.trackStatus = track.status;
+    cell(row, '—').className = 'track-match';
     const decks = row.insertCell();
     decks.className = 'track-actions';
     ['A','B'].forEach((slot, index) => {
-      action(decks, 'Load ' + slot, () => {
-        if (busy) return;
-        a[index].pause();
-        active = index;
-        load(index, {...track, name:title(track.name)});
-        a[index].volume = 1;
-        msg('Loaded on Deck ' + slot);
-      }).setAttribute('aria-label', 'Load ' + title(track.name) + ' on Deck ' + slot);
+      action(decks, 'Load ' + slot, () => loadDeck(track, index)).setAttribute('aria-label', 'Load ' + title(track.name) + ' on Deck ' + slot);
     });
     const actions = row.insertCell();
     actions.className = 'track-actions';
@@ -109,6 +198,7 @@
     return row;
   }
   function render() {
+    tracksById = new Map(rows.map(track => [track.id, track]));
     collections.forEach(button => {
       button.setAttribute('aria-pressed', String(button.dataset.libraryFilter === status.value));
     });
@@ -132,10 +222,11 @@
     for (const track of selected) fragment.append(rowFor(track));
     if (!selected.length) {
       const empty = document.createElement('tr');
-      cell(empty, rows.length ? 'No tracks match the filters.' : 'Import audio to build your library.').colSpan = 9;
+      cell(empty, rows.length ? 'No tracks match the filters.' : 'Import audio to build your library.').colSpan = 10;
       fragment.append(empty);
     }
     list.replaceChildren(fragment);
+    updateHighlights();
     for (const header of headings) {
       const column = header.closest('th');
       if (header.dataset.sort === sort) column.setAttribute('aria-sort', direction > 0 ? 'ascending' : 'descending');
@@ -154,5 +245,8 @@
     render();
   }));
   document.addEventListener('library-updated', render);
+  document.addEventListener('queue-state', ({detail}) => { queue = detail; updateHighlights(); });
+  document.addEventListener('deck-loaded', updateHighlights);
+  document.addEventListener('console-source', updateHighlights);
   render();
 })();

@@ -53,6 +53,7 @@
       shell.hidden = !live;
       shell.closest('.deck').toggleAttribute('data-live',live);
     });
+    document.dispatchEvent(new Event('console-source'));
     schedule();
   }
   window.mixmasterConsole = {manual:()=>setMode('manual'),isRadio:()=>mode==='radio'};

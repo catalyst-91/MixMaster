@@ -24,7 +24,7 @@ def build():
         '--add-binary', ffprobe + ':.',
     ]
     if sys.platform == 'darwin':
-        command += ['--windowed', '--version', '1.1.0', '--osx-bundle-identifier', 'com.mixmaster.station']
+        command += ['--windowed', '--osx-bundle-identifier', 'com.mixmaster.station']
         identity = os.environ.get('MIXMASTER_CODESIGN_IDENTITY')
         if identity:
             command += ['--codesign-identity', identity]
